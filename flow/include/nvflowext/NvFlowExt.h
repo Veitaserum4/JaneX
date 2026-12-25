@@ -3061,6 +3061,7 @@ typedef struct NvFlowBrickExportParams
     float smokeExtinction;        //!< Per world unit at smoke 1, for the shadowing; 0: unlit
     NvFlowFloat3 toSun;            //!< Unit vector to the sun; zero: no sun
     NvFlowFloat3 up;            //!< Unit vector to the sky
+    float fuelDarkening;        //!< Exported temperatures times exp(-this * fuel): above 0, what has yet to burn glows less than the flame around it
 }NvFlowBrickExportParams;
 
 #define NvFlowBrickExportParams_default_init { \
@@ -3069,7 +3070,8 @@ typedef struct NvFlowBrickExportParams
     0.02f,            /*temperatureThreshold*/ \
     0.01f,            /*smokeExtinction*/ \
     {0.f, 0.f, 1.f},    /*toSun*/ \
-    {0.f, 0.f, 1.f}        /*up*/ \
+    {0.f, 0.f, 1.f},    /*up*/ \
+    0.f                /*fuelDarkening*/ \
 }
 static const NvFlowBrickExportParams NvFlowBrickExportParams_default = NvFlowBrickExportParams_default_init;
 
@@ -3081,6 +3083,7 @@ NV_FLOW_REFLECT_VALUE(float, temperatureThreshold, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, smokeExtinction, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowFloat3, toSun, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowFloat3, up, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, fuelDarkening, 0, 0)
 NV_FLOW_REFLECT_END(&NvFlowBrickExportParams_default)
 #undef NV_FLOW_REFLECT_TYPE
 

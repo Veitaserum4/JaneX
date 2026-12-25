@@ -473,9 +473,9 @@ int main(int argc, char** argv)
     Profile profile;
 
     const bool fire = o.scene == "fire", explosion = o.scene == "explosion";
-    const float cell = o.get("cell", fire ? 3.5f : 9.5f);
+    const float cell = o.get("cell", fire ? 2.f : 4.5f);
     NvFlowGridDesc gridDesc = NvFlowGridDesc_default;
-    gridDesc.maxLocations = NvFlowUint(o.get("blocks", fire ? 1024.f : 4096.f));
+    gridDesc.maxLocations = NvFlowUint(o.get("blocks", fire ? 1024.f : 1536.f));
     auto grid = gridInterface->createGrid(&contextInterface, context, NvFlowGetOpList(), NvFlowGetExtOpList(), &gridDesc);
 
     double cpu = 0.0, blocks = 0.0, readback = 0.0;
@@ -503,26 +503,27 @@ int main(int argc, char** argv)
         a.velocity.damping = o.get("velocityDamping", .25f);
         a.velocity.fade = o.get("velocityFade", 1.f);
         a.velocity.secondOrderBlendFactor = o.get("velocityMac", .5f);
-        a.cubicDensity = o.get("cubicDensity", 0.f) != 0.f;
-        a.cubicVelocity = o.get("cubicVelocity", 0.f) != 0.f;
+        a.cubicDensity = o.get("cubicDensity", 1.f) != 0.f;
+        a.cubicVelocity = o.get("cubicVelocity", 1.f) != 0.f;
         a.cubicSharpness = o.get("cubicSharpness", .5f);
         if (o.get("mac", -1.f) >= 0.f)
             a.smoke.secondOrderBlendFactor = a.temperature.secondOrderBlendFactor = a.fuel.secondOrderBlendFactor =
                 a.burn.secondOrderBlendFactor = o.get("mac", .9f);
         a.smoke.damping = o.get("smokeDamping", .3f);
         layer.pressure.enabled = o.get("pressure", 1.f) != 0.f;
-        layer.vorticity.enabled = o.get("vorticity", 1.f) != 0.f || o.get("turbulence", 0.f) != 0.f;
+        layer.vorticity.enabled = o.get("vorticity", 1.f) != 0.f || o.get("turbulence", 1.f) != 0.f;
         a.gravity = {0.f, 0.f, -100.f};
-        layer.vorticity.forceScale = o.get("vorticity", fire ? 3.f : .6f);
+        layer.vorticity.forceScale = o.get("vorticity", 5.f);
         layer.vorticity.isotropic = o.get("isotropic", 1.f) != 0.f;
         layer.vorticity.gridFilter = o.get("gridFilter", .5f);
-        layer.vorticity.turbulenceForce = o.get("turbulence", 0.f);
+        layer.vorticity.turbulenceForce = o.get("turbulence", fire ? 1200.f : 1000.f);
         layer.vorticity.turbulenceSize = o.get("turbulenceSize", fire ? 20.f : 80.f);
         layer.vorticity.turbulenceRate = o.get("turbulenceRate", 1.5f);
-        layer.vorticity.turbulenceSmokeMask = o.get("turbulenceSmoke", fire ? .2f : 1.f);
+        layer.vorticity.turbulenceSmokeMask = o.get("turbulenceSmoke", fire ? .2f : .5f);
         const bool bricks = o.get("bricks", 1.f) != 0.f;
         layer.brickExport.enabled = bricks;
         layer.brickExport.smokeExtinction = o.get("sigma", fire ? .6f : .92f) * .01f;
+        layer.brickExport.fuelDarkening = o.get("fuelDarkening", 0.f);
         layer.brickExport.toSun = {.36f, -.48f, .8f};
         layer.nanoVdbExport.enabled = !bricks;
         layer.nanoVdbExport.readbackEnabled = NV_FLOW_TRUE;

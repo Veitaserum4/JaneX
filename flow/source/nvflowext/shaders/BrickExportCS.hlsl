@@ -86,7 +86,8 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     int3 readIdx = NvFlowSingleVirtualToReal(gTable, gParams.table, blockIdx, threadIdx).xyz;
 
     float4 density = densityIn[readIdx];
-    float temperature = max(density.x, 0.f);
+    // gas that has yet to burn does not glow: the flame is the sheet around it
+    float temperature = max(density.x, 0.f) * exp(-layerParams.fuelDarkening * max(density.y, 0.f));
     float smoke = max(density.w, 0.f);
 
     // positive floats order as their bits

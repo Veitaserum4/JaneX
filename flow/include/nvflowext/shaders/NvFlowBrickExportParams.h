@@ -46,7 +46,7 @@ struct BrickExportCS_LayerParams
     float temperatureThreshold;
     float extinctionPerCell;    // at smoke 1
     NvFlowFloat3 toSun;            // unit; zero: no sun
-    float pad1;
+    float fuelDarkening;
     NvFlowFloat3 up;            // unit, to the sky
     float pad0;
 };

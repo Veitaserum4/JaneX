@@ -148,6 +148,7 @@ void BrickExport_execute(
                 const NvFlowFloat3 blockSizeWorld = density->sparseParams.layers[layerParamIdx].blockSizeWorld;
                 layerParams.enabled = src->enabled;
                 layerParams.smokeThreshold = src->smokeThreshold;
+                layerParams.fuelDarkening = src->fuelDarkening;
                 layerParams.temperatureThreshold = src->temperatureThreshold;
                 layerParams.extinctionPerCell = src->smokeExtinction * blockSizeWorld.x / float(levelParams->blockDimLessOne.x + 1u);
                 layerParams.toSun = src->toSun;
