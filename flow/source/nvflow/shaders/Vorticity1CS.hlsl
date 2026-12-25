@@ -35,6 +35,7 @@ StructuredBuffer<VorticityCS_LayerParams> layerParamsIn;
 StructuredBuffer<uint> tableIn;
 
 Texture3D<float4> velocityIn;
+SamplerState valueSampler;
 
 RWTexture3D<float4> curlOut;
 RWTexture3D<float4> lowpassOut;
@@ -52,6 +53,39 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     float4 temp;
     float4 curl = float4(0.f, 0.f, 0.f, 0.f);
     float4 val = float4(0.f, 0.f, 0.f, 0.f);
+
+    uint layerParamIdx = NvFlowGetLayerParamIdx(tableIn, globalParamsIn.table, blockIdx);
+    if (layerParamsIn[layerParamIdx].isotropic != 0u)
+    {
+        // the cell's eight corners, each the mean of the cells that share it
+        float3 dx = float3(0.f, 0.f, 0.f);
+        float3 dy = float3(0.f, 0.f, 0.f);
+        float3 dz = float3(0.f, 0.f, 0.f);
+        for (uint corner = 0u; corner < 8u; corner++)
+        {
+            float3 side = float3(
+                (corner & 1u) != 0u ? 0.5f : -0.5f,
+                (corner & 2u) != 0u ? 0.5f : -0.5f,
+                (corner & 4u) != 0u ? 0.5f : -0.5f
+            );
+            temp = velocityIn.SampleLevel(valueSampler, (float3(readIdx) + float3(0.5f, 0.5f, 0.5f) + side) * globalParamsIn.table.dimInv, 0.0);
+            dx += side.x * temp.xyz;
+            dy += side.y * temp.xyz;
+            dz += side.z * temp.xyz;
+            val += temp;
+        }
+        val *= 0.125f;
+
+        // as the differences below: over two cells
+        curl.x = 0.5f * (dy.z - dz.y);
+        curl.y = 0.5f * (dz.x - dx.z);
+        curl.z = 0.5f * (dx.y - dy.x);
+        curl.w = length(curl.xyz);
+
+        NvFlowLocalWrite4f(curlOut, tableIn, globalParamsIn.table, blockIdx, threadIdx, curl);
+        NvFlowLocalWrite4f(lowpassOut, tableIn, globalParamsIn.table, blockIdx, threadIdx, val);
+        return;
+    }
 
     temp = velocityIn[readIdx + int3(-1, 0, 0)];
     curl.y += temp.z;

@@ -6,6 +6,8 @@ includeDir("../../../include/nvflowext");
 includeDir("../../../source/nvflowext");
 includeDir("../../../source/nvflowext/shaders");
 computeShader("shaders/CopyFP32toFP16CS.hlsl");
+computeShader("shaders/BrickExportCS.hlsl");
+computeShader("shaders/BrickExportClearCS.hlsl");
 computeShader("shaders/RayMarchBlockCS.hlsl");
 computeShader("shaders/RayMarchBlockIsosurfaceCS.hlsl");
 computeShader("shaders/RayMarchUpdateColormapCS.hlsl");

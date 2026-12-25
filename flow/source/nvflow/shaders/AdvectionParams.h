@@ -55,7 +55,7 @@ struct SemiLagrangianParams
     NvFlowFloat3 cellSizeInv;
     float deltaTime;
     NvFlowFloat3 maxDisplacement;
-    float pad0;
+    NvFlowUint cubic;
 };
 
 struct MacCormackParams
@@ -65,6 +65,10 @@ struct MacCormackParams
     NvFlowFloat4 blendFactor;
     NvFlowFloat4 dampingRate;
     NvFlowFloat4 fadeRate;
+    float cubicSharpness;
+    float pad0;
+    float pad1;
+    float pad2;
 };
 
 struct AdvectionDensityCS_GlobalParams

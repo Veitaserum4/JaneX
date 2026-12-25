@@ -45,11 +45,19 @@ struct VorticityCS_LayerParams
 
     float constantMask;
     float densityMask;
-    float pad2;
-    float pad3;
+    NvFlowUint isotropic;
+    float turbulenceForce;    // times the time step
 
     float temperatureMask;
     float fuelMask;
     float burnMask;
     float smokeMask;
+
+    NvFlowFloat3 noisePerCell;    // noise space per cell
+    float turbulencePhase;
+
+    float turbulenceTemperatureMask;
+    float turbulenceSmokeMask;
+    float gridFilter;
+    float pad1;
 };

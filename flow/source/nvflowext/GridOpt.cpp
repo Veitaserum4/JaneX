@@ -152,6 +152,8 @@ namespace NvFlowGridOpt
             ptr->contextOptInterface.exportTextureTransient(ptr->contextOpt, renderData.colormap, &renderData_extern->colormap);
 
             renderData_extern->nanoVdb = renderData.nanoVdb;
+            renderData_extern->bricks = renderData.bricks;
+            ptr->contextOptInterface.exportBufferTransient(ptr->contextOpt, renderData.bricks.buffer, &renderData_extern->bricks.buffer);
 
             renderData_extern->nanoVdb.temperatureNanoVdb = nullptr;
             renderData_extern->nanoVdb.fuelNanoVdb = nullptr;

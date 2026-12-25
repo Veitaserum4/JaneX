@@ -756,6 +756,10 @@ typedef struct NvFlowAdvectionCombustionParams
     NvFlowFloat3 gravity;
 
     NvFlowBool32 globalFetch;    //!< Global fetch, removes velocity clamping
+
+    NvFlowBool32 cubicDensity;    //!< Clamped cubic interpolation at the midpoint rule's origin in place of the second order correction, whose overshoot leaves stripes one cell wide where the smoke is stretched. One pass, not two
+    NvFlowBool32 cubicVelocity;    //!< The same for the velocity
+    float cubicSharpness;        //!< 0: soft, 0.5: Catmull-Rom, up to 1: sharper
 }NvFlowAdvectionCombustionParams;
 
 #define NvFlowAdvectionCombustionParams_default_init { \
@@ -782,7 +786,10 @@ typedef struct NvFlowAdvectionCombustionParams
     0.f,    /*gravity.x*/ \
     0.f,    /*gravity.y*/ \
     -100.f,    /*gravity.z*/ \
-    0u        /*globalFetch*/ \
+    0u,        /*globalFetch*/ \
+    NV_FLOW_FALSE,    /*cubicDensity*/ \
+    NV_FLOW_FALSE,    /*cubicVelocity*/ \
+    0.5f        /*cubicSharpness*/ \
 }
 static const NvFlowAdvectionCombustionParams NvFlowAdvectionCombustionParams_default = NvFlowAdvectionCombustionParams_default_init;
 
@@ -810,6 +817,9 @@ NV_FLOW_REFLECT_VALUE(float, buoyancyMaxSmoke, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, coolingRate, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowFloat3, gravity, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowBool32, globalFetch, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowBool32, cubicDensity, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowBool32, cubicVelocity, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, cubicSharpness, 0, 0)
 NV_FLOW_REFLECT_END(&NvFlowAdvectionCombustionParams_default)
 #undef NV_FLOW_REFLECT_TYPE
 
@@ -993,6 +1003,13 @@ typedef struct NvFlowVorticityParams
     float fuelMask;
     float burnMask;
     float smokeMask;
+    NvFlowBool32 isotropic;            //!< Curl and its gradient over the whole 2^3 neighbourhood, and no force where that gradient is only noise: without the streaks along the axes a strong force leaves on a coarse grid
+    float gridFilter;                //!< With isotropic: share of the velocity that alternates from cell to cell removed each step, 0 to 1. The pressure solver cannot see such velocities, and they comb the smoke along the axes; larger motion is left alone (the share falls with the fourth power of the size)
+    float turbulenceForce;            //!< Acceleration by curl noise (divergence free), world units/s^2; 0: none
+    float turbulenceSize;            //!< Size of its largest eddies, world units
+    float turbulenceRate;            //!< How fast they change, 1/s
+    float turbulenceTemperatureMask;    //!< The force per unit temperature,
+    float turbulenceSmokeMask;        //!< and per unit smoke (each up to 1)
 }NvFlowVorticityParams;
 
 #define NvFlowVorticityParams_default_init { \
@@ -1006,7 +1023,14 @@ typedef struct NvFlowVorticityParams
     0.f,    /*temperatureMask*/ \
     0.f,    /*fuelMask*/ \
     0.f,    /*burnMask*/ \
-    0.f        /*smokeMask*/ \
+    0.f,    /*smokeMask*/ \
+    NV_FLOW_FALSE,    /*isotropic*/ \
+    0.5f,    /*gridFilter*/ \
+    0.f,    /*turbulenceForce*/ \
+    40.f,    /*turbulenceSize*/ \
+    1.5f,    /*turbulenceRate*/ \
+    1.f,    /*turbulenceTemperatureMask*/ \
+    0.f        /*turbulenceSmokeMask*/ \
 }
 static const NvFlowVorticityParams NvFlowVorticityParams_default = NvFlowVorticityParams_default_init;
 
@@ -1023,6 +1047,13 @@ NV_FLOW_REFLECT_VALUE(float, temperatureMask, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, fuelMask, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, burnMask, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, smokeMask, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowBool32, isotropic, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, gridFilter, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, turbulenceForce, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, turbulenceSize, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, turbulenceRate, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, turbulenceTemperatureMask, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, turbulenceSmokeMask, 0, 0)
 NV_FLOW_REFLECT_END(&NvFlowVorticityParams_default)
 #undef NV_FLOW_REFLECT_TYPE
 

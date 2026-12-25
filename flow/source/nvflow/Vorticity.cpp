@@ -47,6 +47,9 @@ namespace
         Vorticity1CS_Pipeline vorticity1CS = {};
         Vorticity2CS_Pipeline vorticity2CS = {};
 
+        NvFlowSampler* samplerLinear = nullptr;
+        double time = 0.0;
+
         NvFlowUploadBuffer globalBuffer = {};
         NvFlowUploadBuffer layerBuffer = {};
     };
@@ -60,6 +63,13 @@ namespace
         Vorticity1CS_init(&ptr->contextInterface, in->context, &ptr->vorticity1CS);
         Vorticity2CS_init(&ptr->contextInterface, in->context, &ptr->vorticity2CS);
 
+        NvFlowSamplerDesc samplerDesc = {};
+        samplerDesc.filterMode = eNvFlowSamplerFilterMode_linear;
+        samplerDesc.addressModeU = eNvFlowSamplerAddressMode_border;
+        samplerDesc.addressModeV = eNvFlowSamplerAddressMode_border;
+        samplerDesc.addressModeW = eNvFlowSamplerAddressMode_border;
+        ptr->samplerLinear = ptr->contextInterface.createSampler(in->context, &samplerDesc);
+
         NvFlowUploadBuffer_init(&ptr->contextInterface, in->context, &ptr->globalBuffer, eNvFlowBufferUsage_constantBuffer, eNvFlowFormat_unknown, 0u);
         NvFlowUploadBuffer_init(&ptr->contextInterface, in->context, &ptr->layerBuffer, eNvFlowBufferUsage_constantBuffer | eNvFlowBufferUsage_structuredBuffer, eNvFlowFormat_unknown, sizeof(VorticityCS_LayerParams));
 
@@ -70,6 +80,8 @@ namespace
     {
         NvFlowUploadBuffer_destroy(in->context, &ptr->globalBuffer);
         NvFlowUploadBuffer_destroy(in->context, &ptr->layerBuffer);
+
+        ptr->contextInterface.destroySampler(in->context, ptr->samplerLinear);
 
         Vorticity1CS_destroy(in->context, &ptr->vorticity1CS);
         Vorticity2CS_destroy(in->context, &ptr->vorticity2CS);
@@ -141,16 +153,29 @@ namespace
 
             mappedLayer[layerParamIdx].constantMask = layerParamsIn->constantMask;
             mappedLayer[layerParamIdx].densityMask = layerParamsIn->densityMask;
-            mappedLayer[layerParamIdx].pad2 = 0.f;
-            mappedLayer[layerParamIdx].pad3 = 0.f;
+            mappedLayer[layerParamIdx].isotropic = layerParamsIn->isotropic;
+            mappedLayer[layerParamIdx].turbulenceForce = layerParamsIn->turbulenceForce * in->deltaTime;
 
             mappedLayer[layerParamIdx].temperatureMask = layerParamsIn->temperatureMask;
             mappedLayer[layerParamIdx].fuelMask = layerParamsIn->fuelMask;
             mappedLayer[layerParamIdx].burnMask = layerParamsIn->burnMask;
             mappedLayer[layerParamIdx].smokeMask = layerParamsIn->smokeMask;
+
+            const NvFlowFloat3 blockSizeWorld = in->velocity.sparseParams.layers[layerParamIdx].blockSizeWorld;
+            const float noisePerWorld = 1.f / fmaxf(layerParamsIn->turbulenceSize, 1e-3f);
+            mappedLayer[layerParamIdx].noisePerCell.x = noisePerWorld * blockSizeWorld.x / float(velocityLevelParams->blockDimLessOne.x + 1u);
+            mappedLayer[layerParamIdx].noisePerCell.y = noisePerWorld * blockSizeWorld.y / float(velocityLevelParams->blockDimLessOne.y + 1u);
+            mappedLayer[layerParamIdx].noisePerCell.z = noisePerWorld * blockSizeWorld.z / float(velocityLevelParams->blockDimLessOne.z + 1u);
+            mappedLayer[layerParamIdx].turbulencePhase = float(fmod(ptr->time * layerParamsIn->turbulenceRate, 4096.0));
+            mappedLayer[layerParamIdx].turbulenceTemperatureMask = layerParamsIn->turbulenceTemperatureMask;
+            mappedLayer[layerParamIdx].turbulenceSmokeMask = layerParamsIn->turbulenceSmokeMask;
+            mappedLayer[layerParamIdx].gridFilter = layerParamsIn->isotropic ? fminf(fmaxf(layerParamsIn->gridFilter, 0.f), 1.f) : 0.f;
+            mappedLayer[layerParamIdx].pad1 = 0.f;
         }
 
         NvFlowBufferTransient* layerTransient = NvFlowUploadBuffer_unmap(in->context, &ptr->layerBuffer);
+
+        ptr->time += in->deltaTime;
 
         // part 1
         for (NvFlowUint64 batchIdx = 0u; batchIdx < batches.size; batchIdx++)
@@ -160,6 +185,7 @@ namespace
             params.layerParamsIn = layerTransient;
             params.tableIn = in->velocity.sparseBuffer;
             params.velocityIn = in->velocity.textureTransient;
+            params.valueSampler = ptr->samplerLinear;
             params.curlOut = curlTransient.textureTransient;
             params.lowpassOut = lowpassTransient.textureTransient;
 
@@ -184,6 +210,7 @@ namespace
             params.curlIn = curlTransient.textureTransient;
             params.lowpassIn = lowpassTransient.textureTransient;
             params.coarseDensityIn = in->coarseDensity.textureTransient;
+            params.valueSampler = ptr->samplerLinear;
             params.velocityOut = out->velocity.textureTransient;
 
             NvFlowUint3 gridDim = {};

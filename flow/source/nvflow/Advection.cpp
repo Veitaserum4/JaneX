@@ -284,9 +284,14 @@ namespace
         NvFlowBool32 anyAdvectionEnabled = NV_FLOW_FALSE;
         NvFlowBool32 anyDownsampleEnabled = NV_FLOW_FALSE;
         NvFlowBool32 anyForceFadeEnabled = NV_FLOW_FALSE;
+        NvFlowBool32 anyPredict = NV_FLOW_FALSE;
         for (NvFlowUint layerParamIdx = 0u; layerParamIdx < numLayers; layerParamIdx++)
         {
             auto layerParamsIn = in->params[layerParamIdx];
+            if (!layerParamsIn->cubicVelocity)
+            {
+                anyPredict = NV_FLOW_TRUE;
+            }
             if (layerParamsIn->enabled && !in->velocity.sparseParams.layers[layerParamIdx].forceDisableCoreSimulation)
             {
                 anyAdvectionEnabled = NV_FLOW_TRUE;
@@ -377,6 +382,15 @@ namespace
             velocityParams.base.maxDisplacement.x = velocityMaxDisplacement;
             velocityParams.base.maxDisplacement.y = velocityMaxDisplacement;
             velocityParams.base.maxDisplacement.z = velocityMaxDisplacement;
+            if (layerParamsIn->cubicVelocity)
+            {
+                // two more cells are read around the origin
+                velocityParams.base.cubic = 1u;
+                velocityParams.cubicSharpness = layerParamsIn->cubicSharpness;
+                velocityParams.base.maxDisplacement.x -= 2.f;
+                velocityParams.base.maxDisplacement.y -= 2.f;
+                velocityParams.base.maxDisplacement.z -= 2.f;
+            }
             velocityParams.blendThreshold = NvFlowFloat4{
                 layerParamsIn->velocity.secondOrderBlendThreshold,
                 layerParamsIn->velocity.secondOrderBlendThreshold,
@@ -463,8 +477,8 @@ namespace
             return;
         }
 
-        // velocity predict
-        for (NvFlowUint64 batchIdx = 0u; batchIdx < batches.size; batchIdx++)
+        // velocity predict, which cubic interpolation does without
+        for (NvFlowUint64 batchIdx = 0u; anyPredict && batchIdx < batches.size; batchIdx++)
         {
             AdvectionVelocity1CS_PassParams params = {};
             params.globalParamsIn = batches[batchIdx].globalTransient;
@@ -582,9 +596,14 @@ namespace
         // if all layers are disabled, can do passthrough
         NvFlowBool32 anyAdvectionEnabled = NV_FLOW_FALSE;
         NvFlowBool32 anyForceFadeEnabled = NV_FLOW_FALSE;
+        NvFlowBool32 anyPredict = NV_FLOW_FALSE;
         for (NvFlowUint layerParamIdx = 0u; layerParamIdx < numLayers; layerParamIdx++)
         {
             auto layerParamsIn = in->params[layerParamIdx];
+            if (!layerParamsIn->cubicDensity)
+            {
+                anyPredict = NV_FLOW_TRUE;
+            }
             if (layerParamsIn->enabled && !in->density.sparseParams.layers[layerParamIdx].forceDisableCoreSimulation)
             {
                 anyAdvectionEnabled = NV_FLOW_TRUE;
@@ -669,6 +688,15 @@ namespace
             densityParams.base.maxDisplacement.x = densityMaxDisplacement;
             densityParams.base.maxDisplacement.y = densityMaxDisplacement;
             densityParams.base.maxDisplacement.z = densityMaxDisplacement;
+            if (layerParamsIn->cubicDensity)
+            {
+                // two more cells are read around the origin
+                densityParams.base.cubic = 1u;
+                densityParams.cubicSharpness = layerParamsIn->cubicSharpness;
+                densityParams.base.maxDisplacement.x -= 2.f;
+                densityParams.base.maxDisplacement.y -= 2.f;
+                densityParams.base.maxDisplacement.z -= 2.f;
+            }
             densityParams.blendThreshold = NvFlowFloat4{
                 layerParamsIn->temperature.secondOrderBlendThreshold,
                 layerParamsIn->fuel.secondOrderBlendThreshold,
@@ -729,8 +757,8 @@ namespace
             return;
         }
 
-        // density predict
-        for (NvFlowUint64 batchIdx = 0u; batchIdx < batches.size; batchIdx++)
+        // density predict, which cubic interpolation does without
+        for (NvFlowUint64 batchIdx = 0u; anyPredict && batchIdx < batches.size; batchIdx++)
         {
             AdvectionDensity1CS_PassParams params = {};
             params.globalParamsIn = batches[batchIdx].globalTransient;

@@ -174,6 +174,84 @@ void minmax4(inout float4 minVal, inout float4 maxVal, float4 val)
     maxVal = max(maxVal, val);
 }
 
+// Cubic interpolation (cardinal spline, tension from 0 to 1) at threadIdxf: the
+// middle two of an axis' four taps as one linear one, and of the 27 products
+// the centre and the six along the axes, which hold nearly all the weight.
+// Clamped to the eight cells around, so it makes no value that was not there.
+float4 cubicClamped4f(
+    Texture3D<float4> valueIn,
+    SamplerState valueSampler,
+    StructuredBuffer<uint> table,
+    NvFlowSparseLevelParams valueTableParams,
+    uint globalFetch,
+    float sharpness,
+    uint blockIdx,
+    float3 threadIdxf
+)
+{
+    float3 center = floor(threadIdxf - float3(0.5f, 0.5f, 0.5f)) + float3(0.5f, 0.5f, 0.5f);
+    float3 f = threadIdxf - center;
+    float3 f2 = f * f;
+    float3 f3 = f2 * f;
+
+    float3 w0 = sharpness * (2.f * f2 - f3 - f);
+    float3 w1 = (2.f - sharpness) * f3 + (sharpness - 3.f) * f2 + float3(1.f, 1.f, 1.f);
+    float3 w2 = (sharpness - 2.f) * f3 + (3.f - 2.f * sharpness) * f2 + sharpness * f;
+    float3 w3 = sharpness * (f3 - f2);
+    float3 w12 = w1 + w2;
+    float3 p12 = center + w2 / w12;
+    float3 p0 = center - float3(1.f, 1.f, 1.f);
+    float3 p3 = center + float3(2.f, 2.f, 2.f);
+
+    float wc = w12.x * w12.y * w12.z;
+    float3 a = float3(w12.y * w12.z, w12.x * w12.z, w12.x * w12.y);
+    float3 wn = w0 * a;
+    float3 wp = w3 * a;
+
+    float4 sum = wc * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, p12);
+    sum += wn.x * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p0.x, p12.y, p12.z));
+    sum += wp.x * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p3.x, p12.y, p12.z));
+    sum += wn.y * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p12.x, p0.y, p12.z));
+    sum += wp.y * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p12.x, p3.y, p12.z));
+    sum += wn.z * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p12.x, p12.y, p0.z));
+    sum += wp.z * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p12.x, p12.y, p3.z));
+    float4 value = sum / (wc + wn.x + wn.y + wn.z + wp.x + wp.y + wp.z);
+
+    int3 c = NvFlowFloor_i(advectVirtualToRealf(globalFetch, table, valueTableParams, blockIdx, threadIdxf) - float3(0.5f, 0.5f, 0.5f));
+    float4 minVal = valueIn[c + int3(0, 0, 0)];
+    float4 maxVal = minVal;
+    minmax4(minVal, maxVal, valueIn[c + int3(1, 0, 0)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(0, 1, 0)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(1, 1, 0)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(0, 0, 1)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(1, 0, 1)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(0, 1, 1)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(1, 1, 1)]);
+    return min(maxVal, max(minVal, value));
+}
+
+float4 cubicAdvection4f(
+    Texture3D<float4> valueIn,
+    Texture3D<float4> velocityIn,
+    SamplerState valueSampler,
+    SamplerState velocitySampler,
+    StructuredBuffer<uint> table,
+    NvFlowSparseLevelParams valueTableParams,
+    NvFlowSparseLevelParams velocityTableParams,
+    SemiLagrangianParams params,
+    float sharpness,
+    uint blockIdx,
+    int3 threadIdx
+)
+{
+    float3 cell = float3(threadIdx) + float3(0.5f, 0.5f, 0.5f);
+    float3 velocity = advectReadLinear4f(params.globalFetch, velocityIn, velocitySampler, table, velocityTableParams, blockIdx, params.valueToVelocityBlockScale * cell).xyz;
+    // the velocity half way back, not that where the step ends
+    float3 middle = cell - 0.5f * computeDisplacement(params, velocity);
+    velocity = advectReadLinear4f(params.globalFetch, velocityIn, velocitySampler, table, velocityTableParams, blockIdx, params.valueToVelocityBlockScale * middle).xyz;
+    return cubicClamped4f(valueIn, valueSampler, table, valueTableParams, params.globalFetch, sharpness, blockIdx, cell - computeDisplacement(params, velocity));
+}
+
 float4 macCormackCorrection4f(
     Texture3D<float4> predictIn,
     Texture3D<float4> valueIn,
@@ -189,15 +267,23 @@ float4 macCormackCorrection4f(
     int3 threadIdx
 )
 {
-    float4 predict = advectSingleRead4f(predictIn, table, valueTableParams, blockIdx, threadIdx);
+    float4 predict = float4(0.f, 0.f, 0.f, 0.f);
+    if (params.base.cubic != 0u)
+    {
+        predict = cubicAdvection4f(valueIn, velocityIn, valueSampler, velocitySampler, table, valueTableParams, velocityTableParams, params.base, params.cubicSharpness, blockIdx, threadIdx);
+    }
+    else
+    {
+        predict = advectSingleRead4f(predictIn, table, valueTableParams, blockIdx, threadIdx);
+    }
 
     float4 value = predict;
 
-    bool shouldCorrect =
+    bool shouldCorrect = params.base.cubic == 0u && (
         abs(predict.x) >= params.blendThreshold.x ||
         abs(predict.y) >= params.blendThreshold.y ||
         abs(predict.z) >= params.blendThreshold.z ||
-        abs(predict.w) >= params.blendThreshold.w;
+        abs(predict.w) >= params.blendThreshold.w);
 
     if (shouldCorrect)
     {

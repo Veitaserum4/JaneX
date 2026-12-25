@@ -3049,6 +3049,41 @@ NV_FLOW_REFLECT_TYPE_ALIAS(NvFlowEmitterMeshParams, NvFlowGridEmitterMeshParams)
 NV_FLOW_REFLECT_TYPE_ALIAS(NvFlowEmitterTextureParams, NvFlowGridEmitterTextureParams)
 NV_FLOW_REFLECT_TYPE_ALIAS(NvFlowEmitterNanoVdbParams, NvFlowGridEmitterNanoVdbParams)
 
+//! The density grid as compact 8^3 bricks, read back for a path tracer to march.
+//! Only bricks holding something to see are exported, four bytes a cell, the
+//! smoke's own shadowing with it. Layout: shaders/NvFlowBrickExportParams.h;
+//! to read it on the CPU: NvFlowBrickVolume.h.
+typedef struct NvFlowBrickExportParams
+{
+    NvFlowBool32 enabled;
+    float smokeThreshold;        //!< Bricks with no more smoke than this,
+    float temperatureThreshold;    //!< and no hotter than this, are left out
+    float smokeExtinction;        //!< Per world unit at smoke 1, for the shadowing; 0: unlit
+    NvFlowFloat3 toSun;            //!< Unit vector to the sun; zero: no sun
+    NvFlowFloat3 up;            //!< Unit vector to the sky
+}NvFlowBrickExportParams;
+
+#define NvFlowBrickExportParams_default_init { \
+    NV_FLOW_FALSE,    /*enabled*/ \
+    0.001f,            /*smokeThreshold*/ \
+    0.02f,            /*temperatureThreshold*/ \
+    0.01f,            /*smokeExtinction*/ \
+    {0.f, 0.f, 1.f},    /*toSun*/ \
+    {0.f, 0.f, 1.f}        /*up*/ \
+}
+static const NvFlowBrickExportParams NvFlowBrickExportParams_default = NvFlowBrickExportParams_default_init;
+
+#define NV_FLOW_REFLECT_TYPE NvFlowBrickExportParams
+NV_FLOW_REFLECT_BEGIN()
+NV_FLOW_REFLECT_VALUE(NvFlowBool32, enabled, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, smokeThreshold, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, temperatureThreshold, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, smokeExtinction, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowFloat3, toSun, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowFloat3, up, 0, 0)
+NV_FLOW_REFLECT_END(&NvFlowBrickExportParams_default)
+#undef NV_FLOW_REFLECT_TYPE
+
 typedef struct NvFlowGridSimulateLayerParams
 {
     NvFlowUint64 luid;
@@ -3083,6 +3118,7 @@ typedef struct NvFlowGridSimulateLayerParams
     NvFlowPressureParams pressure;
     NvFlowSummaryAllocateParams summaryAllocate;
     NvFlowSparseNanoVdbExportParams nanoVdbExport;
+    NvFlowBrickExportParams brickExport;
 }NvFlowGridSimulateLayerParams;
 
 #define NvFlowGridSimulateLayerParams_default_init { \
@@ -3117,7 +3153,8 @@ typedef struct NvFlowGridSimulateLayerParams
     NvFlowVorticityParams_default_init, /*vorticity*/ \
     NvFlowPressureParams_default_init,    /*pressure*/ \
     NvFlowSummaryAllocateParams_default_init,    /*summaryAllocate*/ \
-    NvFlowSparseNanoVdbExportParams_default_init /*nanoVdbExport*/ \
+    NvFlowSparseNanoVdbExportParams_default_init, /*nanoVdbExport*/ \
+    NvFlowBrickExportParams_default_init /*brickExport*/ \
 }
 static const NvFlowGridSimulateLayerParams NvFlowGridSimulateLayerParams_default = NvFlowGridSimulateLayerParams_default_init;
 
@@ -3155,6 +3192,7 @@ NV_FLOW_REFLECT_VALUE(NvFlowVorticityParams, vorticity, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowPressureParams, pressure, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowSummaryAllocateParams, summaryAllocate, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowSparseNanoVdbExportParams, nanoVdbExport, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowBrickExportParams, brickExport, 0, 0)
 NV_FLOW_REFLECT_END(&NvFlowGridSimulateLayerParams_default)
 #undef NV_FLOW_REFLECT_TYPE
 
@@ -3382,6 +3420,23 @@ typedef struct NvFlowGridRenderDataNanoVdb
     NvFlowUint64 readbackCount;
 }NvFlowGridRenderDataNanoVdb;
 
+//! One step's bricks (NvFlowBrickExportParams), in host memory. Valid once
+//! globalFrameCompleted is no later than getLastGlobalFrameCompleted, until the
+//! next simulate.
+typedef struct NvFlowGridRenderDataBrickReadback
+{
+    NvFlowUint64 globalFrameCompleted;
+    const NvFlowUint* data;
+    NvFlowUint64 count;            //!< Words of data
+}NvFlowGridRenderDataBrickReadback;
+
+typedef struct NvFlowGridRenderDataBricks
+{
+    NvFlowBufferTransient* buffer;
+    NvFlowGridRenderDataBrickReadback* readbacks;    //!< Oldest first
+    NvFlowUint64 readbackCount;
+}NvFlowGridRenderDataBricks;
+
 typedef struct NvFlowGridRenderData
 {
     NvFlowBufferTransient* sparseBuffer;
@@ -3390,6 +3445,7 @@ typedef struct NvFlowGridRenderData
     NvFlowTextureTransient* colormap;
     NvFlowSparseParams sparseParams;
     NvFlowGridRenderDataNanoVdb nanoVdb;
+    NvFlowGridRenderDataBricks bricks;
 }NvFlowGridRenderData;
 
 typedef struct NvFlowGridIsosurfaceData

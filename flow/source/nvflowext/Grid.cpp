@@ -25,6 +25,7 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include "BrickExport.h"
 #include "NvFlowExt.h"
 
 #include "NvFlowUploadBuffer.h"
@@ -149,6 +150,8 @@ namespace NvFlowGridSimple
         NvFlowSparse* sparseIsosurface = nullptr;
 
         NvFlowSparseNanoVdbExport mSparseNanoVdbExport = {};
+        BrickExport* brickExport = nullptr;
+        NvFlowGridRenderDataBricks gridRenderDataBricks = {};
         NvFlowAdvectionCombustionDensity mAdvectionCombustionDensity = {};
         NvFlowAdvectionCombustionVelocity mAdvectionCombustionVelocity = {};
         NvFlowEmitterSphere mEmitterSphere = {};
@@ -189,6 +192,7 @@ namespace NvFlowGridSimple
         NvFlowBufferVariable fuelNanoVdbVariable = {};
         NvFlowBufferVariable burnNanoVdbVariable = {};
         NvFlowBufferVariable smokeNanoVdbVariable = {};
+        NvFlowBufferVariable brickVariable = {};
         NvFlowBufferVariable velocityNanoVdbVariable = {};
         NvFlowBufferVariable divergenceNanoVdbVariable = {};
 
@@ -328,6 +332,7 @@ namespace NvFlowGridSimple
         NvFlow##name##_init(&ptr->m##name, extOpList.p##name(), &name##_pinsIn, &name##_pinsOut);
 
         NV_FLOW_OP_CREATE(SparseNanoVdbExport);
+        ptr->brickExport = BrickExport_create(&ptr->contextInterface, context);
         NV_FLOW_OP_CREATE(AdvectionCombustionDensity);
         NV_FLOW_OP_CREATE(AdvectionCombustionVelocity);
         NV_FLOW_OP_CREATE_EXT(EmitterSphere);
@@ -370,6 +375,7 @@ namespace NvFlowGridSimple
         NvFlowBufferVariable_init(&ptr->contextInterface, &ptr->fuelNanoVdbVariable);
         NvFlowBufferVariable_init(&ptr->contextInterface, &ptr->burnNanoVdbVariable);
         NvFlowBufferVariable_init(&ptr->contextInterface, &ptr->smokeNanoVdbVariable);
+        NvFlowBufferVariable_init(&ptr->contextInterface, &ptr->brickVariable);
         NvFlowBufferVariable_init(&ptr->contextInterface, &ptr->velocityNanoVdbVariable);
         NvFlowBufferVariable_init(&ptr->contextInterface, &ptr->divergenceNanoVdbVariable);
 
@@ -409,6 +415,7 @@ namespace NvFlowGridSimple
         NvFlowBufferVariable_destroy(context, &ptr->fuelNanoVdbVariable);
         NvFlowBufferVariable_destroy(context, &ptr->burnNanoVdbVariable);
         NvFlowBufferVariable_destroy(context, &ptr->smokeNanoVdbVariable);
+        NvFlowBufferVariable_destroy(context, &ptr->brickVariable);
         NvFlowBufferVariable_destroy(context, &ptr->velocityNanoVdbVariable);
         NvFlowBufferVariable_destroy(context, &ptr->divergenceNanoVdbVariable);
 
@@ -422,6 +429,8 @@ namespace NvFlowGridSimple
         NvFlow##name##_destroy(&ptr->m##name, &name##_pinsIn, &name##_pinsOut);
 
         NV_FLOW_OP_DESTROY(SparseNanoVdbExport);
+        BrickExport_destroy(context, ptr->brickExport);
+        ptr->brickExport = nullptr;
         NV_FLOW_OP_DESTROY(AdvectionCombustionDensity);
         NV_FLOW_OP_DESTROY(AdvectionCombustionVelocity);
         NV_FLOW_OP_DESTROY(EmitterSphere);
@@ -2205,6 +2214,15 @@ namespace NvFlowGridSimple
             NV_FLOW_PROFILE_TIMESTAMP("NanoVdbExport")
         }
 
+        // brick export
+        {
+            BrickExport_execute(context, ptr->brickExport, ptr->simulateParams.data, ptr->simulateParams.size, &stepResources.densityFront, &ptr->gridRenderDataBricks);
+            NvFlowBufferVariable_set(context, &ptr->brickVariable, ptr->gridRenderDataBricks.buffer);
+            ptr->gridRenderDataBricks.buffer = nullptr;
+
+            NV_FLOW_PROFILE_TIMESTAMP("BrickExport")
+        }
+
         NvFlowTextureVariable_set(context, &ptr->velocityVariable, stepResources.velocityFront.textureTransient, stepResources.velocityFront.format);
         NvFlowTextureVariable_set(context, &ptr->densityVariable, stepResources.densityFront.textureTransient, stepResources.densityFront.format);
         NvFlowTextureVariable_set(context, &ptr->densityInterpVariable, densityInterpTransient, stepResources.densityFront.format);
@@ -2415,11 +2433,13 @@ namespace NvFlowGridSimple
         }
 
         renderData->nanoVdb = ptr->gridRenderDataNanoVdb;
+        renderData->bricks = ptr->gridRenderDataBricks;
 
         renderData->nanoVdb.temperatureNanoVdb = NvFlowBufferVariable_get(context, &ptr->temperatureNanoVdbVariable);
         renderData->nanoVdb.fuelNanoVdb = NvFlowBufferVariable_get(context, &ptr->fuelNanoVdbVariable);
         renderData->nanoVdb.burnNanoVdb = NvFlowBufferVariable_get(context, &ptr->burnNanoVdbVariable);
         renderData->nanoVdb.smokeNanoVdb = NvFlowBufferVariable_get(context, &ptr->smokeNanoVdbVariable);
+        renderData->bricks.buffer = NvFlowBufferVariable_get(context, &ptr->brickVariable);
         renderData->nanoVdb.velocityNanoVdb = NvFlowBufferVariable_get(context, &ptr->velocityNanoVdbVariable);
         renderData->nanoVdb.divergenceNanoVdb = NvFlowBufferVariable_get(context, &ptr->divergenceNanoVdbVariable);
     }
