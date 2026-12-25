@@ -1,3 +1,8 @@
+# JaneX
+
+A fork of [NVIDIA PhysX](https://github.com/NVIDIA-Omniverse/PhysX) whose Flow (fire and smoke) is extended
+for path tracers: see [flow/README.md](flow/README.md#janex-flow-for-path-tracers). The rest is NVIDIA's, unchanged.
+
 # NVIDIA PhysX
 
 <details>

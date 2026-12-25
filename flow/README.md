@@ -52,3 +52,63 @@ For copyright details, please refer to the license files included in the package
 | Premake               | Jason Perkins and individual contributors         | premake |
 | Slang                 | Carnegie Mellon University and NVIDIA Corporation | slang   |
 | Visual Studio Locator | Microsoft Corporation                             | VsWhere |
+
+
+## JaneX: Flow for path tracers
+
+This fork extends Flow 2.2 for renderers that march its smoke and fire themselves, such as
+OpenRemix. Everything is opt-in: with the parameters left at their defaults the simulation
+does what NVIDIA's does.
+
+### Brick export (`NvFlowGridSimulateLayerParams::brickExport`)
+
+Instead of NanoVDB grids, only the 8x8x8 bricks that hold something to see are read back, four
+bytes a cell: smoke, temperature, and how much of the sun and the sky reaches the cell through
+the smoke. Finding, lighting and packing them is one compute pass.
+
+* Results: `NvFlowGridRenderData::bricks`.
+* Layout: `include/nvflowext/shaders/NvFlowBrickExportParams.h`.
+* CPU reader, one header without other dependencies: `include/nvflowext/NvFlowBrickVolume.h`.
+* When a step holds more bricks than the readback had room for, `NvFlowBricks_count` says it is
+  not complete. Keep showing the previous one; the next has room.
+* `fuelDarkening` makes gas that has yet to burn glow less, so that a flame is the sheet where
+  fuel burns, not a solid lump.
+
+Turn `nanoVdbExport.enabled` off when using it: moving those grids was most of Flow's GPU time.
+
+### Solver options
+
+| Parameter | |
+|---|---|
+| `vorticity.isotropic` | Curl over the whole 2x2x2 neighbourhood, and no force where its gradient is only noise. Without it, a strong force prints streaks along the grid's axes. |
+| `vorticity.gridFilter` | Removes velocities that alternate from cell to cell, which the pressure solver cannot see. |
+| `vorticity.turbulenceForce`, `turbulenceSize`, `turbulenceRate`, `turbulence*Mask` | Divergence free curl noise that stirs the hot gas and the smoke. |
+| `advection.cubicDensity`, `cubicVelocity`, `cubicSharpness` | Clamped cubic interpolation in one pass, in place of the two pass MacCormack correction and its stripes one cell wide. |
+
+A good start: all three switches on, `vorticity.forceScale` 5, `turbulenceForce` 1000 for an
+explosion (`turbulenceSize` 80) or 900 for a fire (`turbulenceSize` 20), in centimetres.
+
+### Measured
+
+GPU time a step, mean of 210 steps at 60 a second, `flow/bench` on a NVIDIA GeForce RTX 5070.
+Bricks include the smoke's lighting, which NanoVDB leaves to the renderer.
+
+| Scene | Flow 2.2, NanoVDB | JaneX | Read back |
+|---|---|---|---|
+| Explosion, 4 cm cells | 0.92 ms | 0.40 ms | 13.6 MB to 1.6 MB |
+| Fire, 2 cm cells | 0.60 ms | 0.24 ms | 8.1 MB to 0.7 MB |
+
+Video memory goes by `NvFlowGridDesc::maxLocations`, taken at the start: about 0.36 MB a block.
+An explosion of 2 m at 4 cm fills 100 to 200 blocks.
+
+### Benchmark
+
+`bench/build.py` builds Flow and a headless benchmark on Linux without packman or premake:
+
+```sh
+python3 flow/bench/build.py --slang <slang release folder> --out <folder>
+<folder>/nvflowbench explosion frames=240 passes=1 shots=20,45,110 out=explosion
+```
+
+It runs fixed scenes (`explosion`, `fire`, `plume`) with a fixed time step, prints GPU times and
+writes stills. The keys are listed at the top of `bench/main.cpp`.

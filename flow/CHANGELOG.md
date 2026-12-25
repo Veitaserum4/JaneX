@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0-janex.1] - 2026-12-25
+
+* Brick export: visible bricks only, four bytes a cell, lit by the sun and the sky.
+* Isotropic vorticity confinement, grid frequency filter and curl noise turbulence.
+* Clamped cubic advection of density and velocity.
+* Headless benchmark that builds without packman.
+
 ## [2.2.0] - 2025-03-10
 
 * Better interpolation in point emitter.
