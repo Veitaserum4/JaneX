@@ -53,7 +53,7 @@ struct SummaryCS_LayerParams
     NvFlowUint forceClear;
     NvFlowUint layerAndLevel;
     NvFlowUint enabled;
-    NvFlowUint pad3;
+    float neighborReach;
 
     NvFlowFloat3 blockSizeWorld;
     NvFlowUint pad4;

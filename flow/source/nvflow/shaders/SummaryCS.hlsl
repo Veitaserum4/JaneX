@@ -43,6 +43,8 @@ RWStructuredBuffer<uint> summaryOut;
 
 groupshared float4 sdata0[BLOCK_DIM];
 groupshared float4 sdata1[BLOCK_DIM];
+groupshared uint sStrength;
+groupshared uint sFaces;
 
 float4 reduceMax4(uint threadIdx, float4 val)
 {
@@ -103,6 +105,13 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     uint blockIdx = groupID.y + gParams.blockIdxOffset;
     uint sthreadIdx = dispatchThreadID.x;
 
+    if (sthreadIdx == 0u)
+    {
+        sStrength = 0u;
+        sFaces = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
     // write header
     if (blockIdx == 0u)
     {
@@ -144,6 +153,10 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
             int3 readIdx = NvFlowSingleVirtualToReal(gTable, gParams.table, blockIdx, int3(0, 0, 0)).xyz;
 
             float4 maxSpeedSmoke = float4(0.f, 0.f, 0.f, 0.f);
+            float strength = 0.f;
+            uint faces = 0u;
+            float3 blockDim = float3(int3(1, 1, 1) << int3(gParams.table.blockDimBits));
+            float3 cellsPerSecond = blockDim / gLayerParams[layerParamIdx].blockSizeWorld;
 
             uint blockDimBits3 = gParams.table.blockDimBits.x + gParams.table.blockDimBits.y + gParams.table.blockDimBits.z;
             uint blockDim3 = 1u << blockDimBits3;
@@ -157,6 +170,23 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
 
                 float4 density4 = densityCoarseIn[readIdx + threadIdx];
                 float smoke = density4.w;
+                strength = max(strength, max(smoke, density4.x));
+
+                // the faces it could cross soon, two cells' margin
+                if (smoke > gLayerParams[layerParamIdx].smokeThreshold ||
+                    (smoke > gLayerParams[layerParamIdx].speedThresholdMinSmoke && speed > gLayerParams[layerParamIdx].speedThreshold))
+                {
+                    float3 cell = float3(threadIdx) + 0.5f;
+                    float3 travel = velocity4.xyz * cellsPerSecond * gLayerParams[layerParamIdx].neighborReach;
+                    float3 lower = cell + min(travel, 0.f) - 2.f;
+                    float3 upper = cell + max(travel, 0.f) + 2.f;
+                    if (lower.x < 0.f) { faces |= 0x0004; }
+                    if (upper.x > blockDim.x) { faces |= 0x0008; }
+                    if (lower.y < 0.f) { faces |= 0x0010; }
+                    if (upper.y > blockDim.y) { faces |= 0x0020; }
+                    if (lower.z < 0.f) { faces |= 0x0040; }
+                    if (upper.z > blockDim.z) { faces |= 0x0080; }
+                }
 
                 if (threadIdx.x < halfBlockDimX)
                 {
@@ -171,6 +201,11 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
             }
 
             maxSpeedSmoke = reduceMax4(sthreadIdx, maxSpeedSmoke);
+
+            // how much the block holds, as a half float: what to keep first
+            InterlockedMax(sStrength, f32tof16(min(strength, 65000.f)));
+            InterlockedOr(sFaces, faces);
+            GroupMemoryBarrierWithGroupSync();
 
             if (sthreadIdx < 1u)
             {
@@ -209,10 +244,14 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
                         {
                             mask |= 0x0008;
                         }
+                        if (gLayerParams[layerParamIdx].neighborReach > 0.f)
+                        {
+                            mask &= 0x0003 | sFaces;
+                        }
                     }
                 }
 
-                summaryOut[gParams.locationOffset + 5u * blockIdx + 4u] = mask;
+                summaryOut[gParams.locationOffset + 5u * blockIdx + 4u] = mask | (sStrength << 16u);
             }
         }
         else

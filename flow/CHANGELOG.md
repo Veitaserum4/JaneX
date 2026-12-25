@@ -6,6 +6,9 @@
 * Isotropic vorticity confinement, grid frequency filter and curl noise turbulence.
 * Clamped cubic advection of density and velocity.
 * Headless benchmark that builds without packman.
+* Block pool: when nearly full, the faintest blocks are dropped first, so new emitters are never cut off.
+* `NvFlowSummaryAllocateParams::neighborReach`: allocate only the neighbors the smoke is about to enter.
+* Brick export: the readback grows with sudden new blocks instead of being cut short.
 
 ## [2.2.0] - 2025-03-10
 

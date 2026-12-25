@@ -1101,6 +1101,7 @@ typedef struct NvFlowSummaryAllocateParams
     float speedThreshold;
     float speedThresholdMinSmoke;
     NvFlowBool32 enableNeighborAllocation;
+    float neighborReach;                    //!< Seconds: allocate only the neighbors that what is in a block could enter this soon. 0: all of them
 }NvFlowSummaryAllocateParams;
 
 #define NvFlowSummaryAllocateParams_default_init { \
@@ -1109,6 +1110,7 @@ typedef struct NvFlowSummaryAllocateParams
     1.f,    /*speedThreshold*/ \
     0.f,    /*speedThresholdMinSmoke*/ \
     NV_FLOW_TRUE,    /*enableNeighborAllocation*/ \
+    0.f,    /*neighborReach*/ \
 }
 static const NvFlowSummaryAllocateParams NvFlowSummaryAllocateParams_default = NvFlowSummaryAllocateParams_default_init;
 
@@ -1119,6 +1121,7 @@ NV_FLOW_REFLECT_VALUE(float, smokeThreshold, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, speedThreshold, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, speedThresholdMinSmoke, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowBool32, enableNeighborAllocation, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, neighborReach, 0, 0)
 NV_FLOW_REFLECT_END(&NvFlowSummaryAllocateParams_default)
 #undef NV_FLOW_REFLECT_TYPE
 

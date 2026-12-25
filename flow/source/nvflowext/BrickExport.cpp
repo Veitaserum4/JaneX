@@ -25,6 +25,11 @@ struct BrickExport
 
     NvFlowReadbackBuffer readbackBuffer = {};
     NvFlowArray<NvFlowGridRenderDataBrickReadback, 8u> readbacks;
+
+    // the last steps' block counts: more than any readback is late by
+    static const NvFlowUint historySize = 8u;
+    NvFlowUint history[historySize] = {};
+    NvFlowUint historyIdx = 0u;
 };
 
 BrickExport* BrickExport_create(NvFlowContextInterface* contextInterface, NvFlowContext* context)
@@ -109,7 +114,14 @@ void BrickExport_execute(
                 auto mapped = (const NvFlowUint*)NvFlowReadbackBuffer_map(context, &ptr->readbackBuffer, activeIdx - 1u, nullptr, nullptr);
                 if (mapped)
                 {
-                    copyBricks = mapped[0] + mapped[0] / 2u + 128u;
+                    // what it held, a half more, and all of the blocks added since
+                    // (a new emitter's: a step cut short is a step not shown)
+                    NvFlowUint fewest = levelParams->numLocations;
+                    for (NvFlowUint i = 0u; i < BrickExport::historySize; i++)
+                    {
+                        fewest = ptr->history[i] < fewest ? ptr->history[i] : fewest;
+                    }
+                    copyBricks = mapped[0] + mapped[0] / 2u + 128u + (levelParams->numLocations - fewest) * bricksPerBlock;
                 }
                 break;
             }
@@ -118,6 +130,8 @@ void BrickExport_execute(
         {
             copyBricks = worstBricks;
         }
+
+        ptr->history[ptr->historyIdx++ % BrickExport::historySize] = levelParams->numLocations;
 
         NvFlowBufferDesc bufDesc = {};
         bufDesc.usageFlags = eNvFlowBufferUsage_rwStructuredBuffer | eNvFlowBufferUsage_structuredBuffer | eNvFlowBufferUsage_bufferCopySrc;

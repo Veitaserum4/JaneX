@@ -39,6 +39,9 @@
 
 #include "shaders/SummaryCS.hlsl.h"
 
+#include <algorithm>
+#include <unordered_set>
+
 namespace
 {
     struct SummaryAllocate;
@@ -61,6 +64,10 @@ namespace
 
         NvFlowArray<NvFlowInt4> locations;
         NvFlowArray<NvFlowFloat3> layerScales;
+
+        // the blocks by what they hold, and those kept (near the limit)
+        NvFlowArray<NvFlowUint> order;
+        std::unordered_set<NvFlowUint64> kept;
 
         SummaryAllocate* allocate = nullptr;
     };
@@ -141,7 +148,7 @@ namespace
             mappedLayer[layerParamIdx].forceClear = in->velocity.sparseParams.layers[layerParamIdx].forceClear;
             mappedLayer[layerParamIdx].layerAndLevel = in->velocity.sparseParams.layers[layerParamIdx].layerAndLevel;
             mappedLayer[layerParamIdx].enabled = layerParamsIn->enabled;
-            mappedLayer[layerParamIdx].pad3 = 0u;
+            mappedLayer[layerParamIdx].neighborReach = layerParamsIn->neighborReach;
 
             mappedLayer[layerParamIdx].blockSizeWorld = in->velocity.sparseParams.layers[layerParamIdx].blockSizeWorld;
             mappedLayer[layerParamIdx].pad4 = 0u;
@@ -506,6 +513,52 @@ namespace
                     if (location->mask & 0x0003)
                     {
                         ptr->locations.pushBack(location->location);
+                    }
+                }
+            }
+        }
+
+        // Near the limit, a full grid would refuse what is new and keep what is
+        // old: a new explosion's blocks, cut off along the old smoke's. Keep the
+        // blocks that hold the most, and room for the emitters' next ones.
+        const NvFlowUint maxLocations = sparseParams->levelCount > 0u ? sparseParams->levels[0u].maxLocations : 0u;
+        const NvFlowUint limit = maxLocations - maxLocations / 4u;
+        if (!anyRescaleEvent && maxLocations > 0u && mappedNumLocations > limit - limit / 4u)
+        {
+            ptr->order.size = 0u;
+            for (NvFlowUint idx = 0u; idx < mappedNumLocations; idx++)
+            {
+                if (mappedLocations[idx].mask & 0x0003)
+                {
+                    ptr->order.pushBack(idx);
+                }
+            }
+            std::sort(ptr->order.data, ptr->order.data + ptr->order.size, [&](NvFlowUint a, NvFlowUint b) {
+                const NvFlowUint strengthA = mappedLocations[a].mask >> 16u;
+                const NvFlowUint strengthB = mappedLocations[b].mask >> 16u;
+                return strengthA != strengthB ? strengthA > strengthB : a < b;
+            });
+            static const int offsets[7u][3u] = { {0, 0, 0}, {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1} };
+            ptr->kept.clear();
+            ptr->locations.size = 0u;
+            for (NvFlowUint64 orderIdx = 0u; orderIdx < ptr->order.size && ptr->locations.size < limit; orderIdx++)
+            {
+                const SummaryCS_Location* location = mappedLocations + ptr->order[orderIdx];
+                for (NvFlowUint n = 0u; n < 7u && ptr->locations.size < limit; n++)
+                {
+                    if (n > 0u && !(location->mask & (0x0002u << n)))
+                    {
+                        continue;
+                    }
+                    NvFlowInt4 l = location->location;
+                    l.x += offsets[n][0u];
+                    l.y += offsets[n][1u];
+                    l.z += offsets[n][2u];
+                    const NvFlowUint64 key = (NvFlowUint64(NvFlowUint(l.x) & 0xFFFFu)) | (NvFlowUint64(NvFlowUint(l.y) & 0xFFFFu) << 16u) |
+                        (NvFlowUint64(NvFlowUint(l.z) & 0xFFFFu) << 32u) | (NvFlowUint64(NvFlowUint(l.w) & 0xFFFFu) << 48u);
+                    if (ptr->kept.insert(key).second)
+                    {
+                        ptr->locations.pushBack(l);
                     }
                 }
             }

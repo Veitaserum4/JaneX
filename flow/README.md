@@ -58,7 +58,9 @@ For copyright details, please refer to the license files included in the package
 
 This fork extends Flow 2.2 for renderers that march its smoke and fire themselves, such as
 OpenRemix. Everything is opt-in: with the parameters left at their defaults the simulation
-does what NVIDIA's does.
+does what NVIDIA's does. One exception: a grid that runs out of blocks (past three quarters
+of `maxLocations`) lets go of those with the least smoke and heat, where Flow 2.2 refused new
+ones and cut new emitters off.
 
 ### Brick export (`NvFlowGridSimulateLayerParams::brickExport`)
 
@@ -84,6 +86,7 @@ Turn `nanoVdbExport.enabled` off when using it: moving those grids was most of F
 | `vorticity.gridFilter` | Removes velocities that alternate from cell to cell, which the pressure solver cannot see. |
 | `vorticity.turbulenceForce`, `turbulenceSize`, `turbulenceRate`, `turbulence*Mask` | Divergence free curl noise that stirs the hot gas and the smoke. |
 | `advection.cubicDensity`, `cubicVelocity`, `cubicSharpness` | Clamped cubic interpolation in one pass, in place of the two pass MacCormack correction and its stripes one cell wide. |
+| `summaryAllocate.neighborReach` | Seconds. Allocates only the neighbours that what is in a block could enter this soon, not all six: about a fifth fewer blocks for an explosion at 0.1. |
 
 A good start: all three switches on, `vorticity.forceScale` 5, `turbulenceForce` 1000 for an
 explosion (`turbulenceSize` 80) or 900 for a fire (`turbulenceSize` 20), in centimetres.
