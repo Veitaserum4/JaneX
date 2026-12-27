@@ -142,6 +142,7 @@ namespace NvFlowGridSimple
     struct Grid
     {
         NvFlowGridDesc desc = {};
+        NvFlowUint roomySteps = 0u;    // steps in a row that needed little of a grown grid
 
         NvFlowContextInterface contextInterface = {};
 
@@ -472,6 +473,8 @@ namespace NvFlowGridSimple
     {
         auto ptr = cast(grid);
 
+        ptr->desc = *desc;
+        ptr->roomySteps = 0u;
         ptr->sparseInterface.reset(context, ptr->sparse, desc->maxLocations);
         ptr->sparseInterface.reset(context, ptr->sparseIsosurface, desc->maxLocationsIsosurface);
     }
@@ -1373,6 +1376,7 @@ namespace NvFlowGridSimple
             ptr->sparseInterface.updateLayers(ptr->sparse, ptr->updateId, ptr->updateLayerParams.data, (NvFlowUint)ptr->updateLayerParams.size);
 
             ptr->sparseInterface.getSimParams(ptr->sparse, &sparseSimParams);
+            sparseSimParams.maxLocationsGrown = ptr->desc.maxLocationsGrown;
             sparseParams = sparseSimParams.sparseParams;
 
             if (sparseParams.levels && ptr->autoRescaleMaxLocations != sparseParams.levels[0u].maxLocations)
@@ -1565,6 +1569,42 @@ namespace NvFlowGridSimple
                 &newLocationCount,
                 &maxLocationCount
             );
+            // Grow before anything is refused, and shrink after a while of little use.
+            // The grid's contents move along (as after a resetGrid).
+            if (ptr->desc.maxLocationsGrown > ptr->desc.maxLocations)
+            {
+                NvFlowUint target = maxLocationCount;
+                if (newLocationCount > maxLocationCount - maxLocationCount / 8u)
+                {
+                    const NvFlowUint needed = newLocationCount + newLocationCount / 3u;
+                    const NvFlowUint larger = maxLocationCount + maxLocationCount / 2u;
+                    target = needed > larger ? needed : larger;
+                    ptr->roomySteps = 0u;
+                }
+                else if (maxLocationCount > ptr->desc.maxLocations && newLocationCount < maxLocationCount / 4u)
+                {
+                    if (attemptIdx == 0u)
+                    {
+                        ptr->roomySteps++;
+                    }
+                    if (ptr->roomySteps > 180u)
+                    {
+                        target = 2u * newLocationCount;
+                        ptr->roomySteps = 0u;
+                    }
+                }
+                else
+                {
+                    ptr->roomySteps = 0u;
+                }
+                target = target < ptr->desc.maxLocations ? ptr->desc.maxLocations : target;
+                target = target > ptr->desc.maxLocationsGrown ? ptr->desc.maxLocationsGrown : target;
+                if (target != maxLocationCount)
+                {
+                    ptr->sparseInterface.reset(context, ptr->sparse, target);
+                    continue;
+                }
+            }
             // push result into history
             NvFlowBool32 historyMatchFound = NV_FLOW_FALSE;
             NvFlowBool32 historyShouldReset = NV_FLOW_FALSE;

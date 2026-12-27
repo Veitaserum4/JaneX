@@ -39,6 +39,7 @@ struct BrickExport
     };
     static const NvFlowUint maxTargets = 16u;
     NvFlowArray<Target> targets;
+    NvFlowArray<NvFlowUint64> targetIds;
     NvFlowUint64 steps = 0u;
 
     // the last steps' block counts: more than any readback is late by
@@ -154,6 +155,7 @@ void BrickExport_execute(
     ptr->steps++;
 
     NvFlowBufferTransient* brickTransient = nullptr;
+    NvFlowUint64 targetWritten = 0u;
 
     NvFlowSparseLevelParams* levelParams = density->sparseParams.levelCount > 0u ? &density->sparseParams.levels[density->levelIdx] : nullptr;
     NvFlowUint numLayers = density->sparseParams.layerCount;
@@ -182,6 +184,7 @@ void BrickExport_execute(
             }
         }
         NvFlowBuffer* targetBuffer = target ? BrickExport_target(context, ptr, target) : nullptr;
+        targetWritten = targetBuffer ? target->targetId : 0u;
         NvFlowUint maxBricks = worstBricks;
         if (targetBuffer)
         {
@@ -337,4 +340,27 @@ void BrickExport_execute(
     bricksOut->readbackCount = ptr->readbacks.size;
     bricksOut->records = ptr->records.data;
     bricksOut->recordCount = ptr->records.size;
+
+    // Targets not used lately are let go, so that their memory can be.
+    for (NvFlowUint i = 0u; i < ptr->targets.size;)
+    {
+        if (!anyEnabled || ptr->steps - ptr->targets[i].used > 12u)
+        {
+            ptr->contextInterface.destroyBuffer(context, ptr->targets[i].buffer);
+            ptr->targets[i] = ptr->targets[ptr->targets.size - 1u];
+            ptr->targets.size--;
+        }
+        else
+        {
+            i++;
+        }
+    }
+    ptr->targetIds.size = 0u;
+    for (NvFlowUint i = 0u; i < ptr->targets.size; i++)
+    {
+        ptr->targetIds.pushBack(ptr->targets[i].id);
+    }
+    bricksOut->targetIds = ptr->targetIds.data;
+    bricksOut->targetIdCount = ptr->targetIds.size;
+    bricksOut->targetWritten = targetWritten;
 }

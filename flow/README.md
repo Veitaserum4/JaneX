@@ -73,10 +73,25 @@ the smoke. Finding, lighting and packing them is one compute pass.
 * CPU reader, one header without other dependencies: `include/nvflowext/NvFlowBrickVolume.h`.
 * When a step holds more bricks than the readback had room for, `NvFlowBricks_count` says it is
   not complete. Keep showing the previous one; the next has room.
+* `targetId`, `targetHandle`, `targetBytes`: write the bricks into a buffer of the host's, on
+  another device of the same GPU, instead of reading them back. Only a record of 64 bytes a brick
+  (`NvFlowBrickRecords_*`: its place, its smoke, a histogram of its heat) comes back. A handle is
+  needed when `bricks.targetIds` does not list the target; `bricks.targetWritten` says whether
+  the step wrote it (one with nothing to show does not).
 * `fuelDarkening` makes gas that has yet to burn glow less, so that a flame is the sheet where
   fuel burns, not a solid lump.
 
 Turn `nanoVdbExport.enabled` off when using it: moving those grids was most of Flow's GPU time.
+
+### Many emitters, small grids
+
+* Plain sphere emitters are applied together, one dispatch for all blocks, in the order they are
+  given: hundreds of sprites cost about what a dozen did.
+* `NvFlowGridDesc::maxLocationsGrown`: the grid starts with `maxLocations` blocks, grows up to
+  this many in the step that needs them, before anything is refused, and shrinks after three
+  seconds of little use. Its contents move along. Call `setResourceMinLifetime` on the grid and on
+  the device (they pool separately) with a few steps, or the old textures stay for 60.
+* `NvFlowDeviceDesc::computeQueue`: a compute queue, where the device has one.
 
 ### Solver options
 

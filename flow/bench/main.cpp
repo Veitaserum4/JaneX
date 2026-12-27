@@ -545,7 +545,15 @@ int main(int argc, char** argv)
     const float cell = o.get("cell", fire ? 2.f : 4.5f);
     NvFlowGridDesc gridDesc = NvFlowGridDesc_default;
     gridDesc.maxLocations = NvFlowUint(o.get("blocks", fire ? 1024.f : 1536.f));
+    gridDesc.maxLocationsGrown = NvFlowUint(o.get("grown", 0.f));
     auto grid = gridInterface->createGrid(&contextInterface, context, NvFlowGetOpList(), NvFlowGetExtOpList(), &gridDesc);
+
+    if (o.get("keep", 0.f) > 0.f)
+    {
+        // Two pools, each with its own.
+        gridInterface->setResourceMinLifetime(context, grid, NvFlowUint64(o.get("keep", 0.f)));
+        device->setResourceMinLifetime(context, NvFlowUint64(o.get("keep", 0.f)));
+    }
 
     double cpu = 0.0, blocks = 0.0, readback = 0.0;
     int measured = 0;
@@ -653,6 +661,20 @@ int main(int argc, char** argv)
         device->flush(queue, &flushed, nullptr, nullptr);
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
         device->waitForFrame(queue, flushed);
+        if (o.get("memory", 0.f) != 0.f)
+        {
+            // Each change of the memory held: when, how much, and what that step cost.
+            static NvFlowUint64 held = 0u;
+            NvFlowDeviceMemoryStats now = {};
+            device->getMemoryStats(flowDevice, &now);
+            if (now.deviceMemoryBytes > held + (1u << 20u) || now.deviceMemoryBytes + (1u << 20u) < held)
+            {
+                printf("step %d: %.0f MB, %u blocks, cpu %.2f ms, with the gpu %.2f ms\n", frame, now.deviceMemoryBytes / 1048576.0,
+                       gridInterface->getActiveBlockCount(grid), ms,
+                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+            }
+            held = now.deviceMemoryBytes;
+        }
         time += dt;
 
         NvFlowUint64 bytes = 0u;

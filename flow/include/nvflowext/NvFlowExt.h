@@ -3034,11 +3034,13 @@ typedef struct NvFlowGridDesc
 {
     NvFlowUint maxLocations;
     NvFlowUint maxLocationsIsosurface;
+    NvFlowUint maxLocationsGrown;    // The grid starts with maxLocations, grows up to this many as it needs them, and shrinks back; 0: it keeps its size
 }NvFlowGridDesc;
 
 #define NvFlowGridDesc_default_init { \
     4096u,    /*maxLocations*/ \
-    4096u    /*maxLocationsIsosurface*/ \
+    4096u,    /*maxLocationsIsosurface*/ \
+    0u    /*maxLocationsGrown*/ \
 }
 static const NvFlowGridDesc NvFlowGridDesc_default = NvFlowGridDesc_default_init;
 
@@ -3462,6 +3464,9 @@ typedef struct NvFlowGridRenderDataBricks
     NvFlowUint64 readbackCount;
     NvFlowGridRenderDataBrickReadback* records;        //!< Likewise, the bricks' records (NvFlowBrickRecords_count)
     NvFlowUint64 recordCount;
+    const NvFlowUint64* targetIds;                      //!< The targets held: any other comes with its handle again
+    NvFlowUint64 targetIdCount;
+    NvFlowUint64 targetWritten;                         //!< The target the last step wrote (its records will come), 0: none
 }NvFlowGridRenderDataBricks;
 
 typedef struct NvFlowGridRenderData

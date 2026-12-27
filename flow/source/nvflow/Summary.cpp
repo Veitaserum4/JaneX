@@ -521,7 +521,9 @@ namespace
         // Near the limit, a full grid would refuse what is new and keep what is
         // old: a new explosion's blocks, cut off along the old smoke's. Keep the
         // blocks that hold the most, and room for the emitters' next ones.
-        const NvFlowUint maxLocations = sparseParams->levelCount > 0u ? sparseParams->levels[0u].maxLocations : 0u;
+        // (A grid that can still grow has that room too.)
+        const NvFlowUint heldLocations = sparseParams->levelCount > 0u ? sparseParams->levels[0u].maxLocations : 0u;
+        const NvFlowUint maxLocations = heldLocations > sparseSimParams->maxLocationsGrown ? heldLocations : sparseSimParams->maxLocationsGrown;
         const NvFlowUint limit = maxLocations - maxLocations / 4u;
         if (!anyRescaleEvent && maxLocations > 0u && mappedNumLocations > limit - limit / 4u)
         {

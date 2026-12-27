@@ -211,6 +211,7 @@ typedef struct NvFlowSparseSimParams
     NvFlowSparseParams sparseParams;
     NvFlowSparseSimLayerParams* layers;
     NvFlowUint layerCount;
+    NvFlowUint maxLocationsGrown;    // How far a grid that grows can go; 0: its size is fixed
 }NvFlowSparseSimParams;
 
 NV_FLOW_INLINE int NvFlow_packLayerAndLevel(int layer, int level)
