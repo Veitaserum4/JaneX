@@ -17,10 +17,13 @@ Texture3D<float4> densityIn;
 SamplerState valueSampler;
 
 RWStructuredBuffer<uint> bricksOut;
+RWStructuredBuffer<uint> recordsOut;
 
 groupshared uint sMaxSmoke;
 groupshared uint sMaxTemperature;
 groupshared float2 sLight[64];
+groupshared uint sBins[16];
+groupshared uint sSmoke;
 groupshared uint sSlot;
 
 float hash(int3 p)
@@ -70,6 +73,12 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     }
     GroupMemoryBarrierWithGroupSync();
 
+    if (blockIdx == 0u && subBlockIdx1D == 0u && threadIdx1D == 0u)
+    {
+        recordsOut[1] = gParams.maxBricks;
+        recordsOut[2] = gParams.targetId;
+    }
+
     int3 subBlockIdx = int3(
         int(subBlockIdx1D & gParams.subGridDimLessOne.x),
         int((subBlockIdx1D >> gParams.subGridDimBits.x) & gParams.subGridDimLessOne.y),
@@ -104,7 +113,9 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
             (maxSmoke > layerParams.smokeThreshold || maxTemperature > layerParams.temperatureThreshold))
         {
             uint slot;
-            InterlockedAdd(bricksOut[0], 1u, slot);
+            InterlockedAdd(recordsOut[0], 1u, slot);
+            uint before;
+            InterlockedAdd(bricksOut[0], 1u, before);
             sSlot = slot;
         }
     }
@@ -116,6 +127,9 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
         return;
     }
 
+    // what the temperatures glow as: the hottest, and each cell's share of it
+    float hottest = pow(maxTemperature, layerParams.glowContrast) * layerParams.glowScale;
+
     int3 vidx = (location.xyz << int3(gParams.table.blockDimBits)) + threadIdx;
     uint base = NV_FLOW_BRICK_HEADER_WORDS + slot * NV_FLOW_BRICK_STRIDE_WORDS;
     if (threadIdx1D == 0u)
@@ -124,7 +138,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
         bricksOut[base + 0u] = (uint(brick.x) & 0xFFFFu) | (uint(brick.y) << 16u);
         bricksOut[base + 1u] = (uint(brick.z) & 0xFFFFu) | (layerParamIdx << 16u);
         bricksOut[base + 2u] = asuint(maxSmoke);
-        bricksOut[base + 3u] = asuint(maxTemperature);
+        bricksOut[base + 3u] = asuint(hottest);
     }
 
     // The smoke's own light, at every second cell each way and interpolated
@@ -187,4 +201,44 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     word |= packUnorm(sun, 7u, dither) << 18u;
     word |= packUnorm(sky, 7u, dither) << 25u;
     bricksOut[base + NV_FLOW_BRICK_CELL_OFFSET + threadIdx1D] = word;
+
+    // The brick's record.
+    if (threadIdx1D < 16u)
+    {
+        sBins[threadIdx1D] = 0u;
+    }
+    if (threadIdx1D == 0u)
+    {
+        sSmoke = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (maxTemperature > 0.f && temperature > 0.f)
+    {
+        float x = saturate(pow(temperature / maxTemperature, layerParams.glowContrast) * hottest / max(layerParams.glowMaximum, 1e-6f)) * 15.f;
+        uint bin = min(uint(x), 14u);
+        uint upper = uint((x - float(bin)) * 64.f + 0.5f);
+        InterlockedAdd(sBins[bin], 64u - upper);
+        InterlockedAdd(sBins[bin + 1u], upper);
+    }
+    else
+    {
+        InterlockedAdd(sBins[0], 64u);
+    }
+    if (maxSmoke > 0.f)
+    {
+        InterlockedAdd(sSmoke, uint(smoke / maxSmoke * 1023.f + 0.5f));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (threadIdx1D < NV_FLOW_BRICK_RECORD_WORDS)
+    {
+        int3 brick = vidx >> 3; // (of threads 0 to 7: the same)
+        uint value = 0u;
+        if (threadIdx1D == 0u) { value = (uint(brick.x) & 0xFFFFu) | (uint(brick.y) << 16u); }
+        else if (threadIdx1D == 1u) { value = (uint(brick.z) & 0xFFFFu) | (layerParamIdx << 16u); }
+        else if (threadIdx1D == 2u) { value = asuint(maxSmoke); }
+        else if (threadIdx1D == 3u) { value = asuint(hottest); }
+        else if (threadIdx1D < 12u) { value = sBins[2u * (threadIdx1D - 4u)] | (sBins[2u * (threadIdx1D - 4u) + 1u] << 16u); }
+        else if (threadIdx1D == 12u) { value = sSmoke; }
+        recordsOut[NV_FLOW_BRICK_RECORD_HEADER_WORDS + slot * NV_FLOW_BRICK_RECORD_WORDS + threadIdx1D] = value;
+    }
 }

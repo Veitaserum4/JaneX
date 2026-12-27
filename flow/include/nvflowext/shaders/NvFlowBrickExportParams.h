@@ -26,11 +26,21 @@
 #define NV_FLOW_BRICK_CELL_OFFSET 4
 #define NV_FLOW_BRICK_STRIDE_WORDS 516
 
+// The records: a header (0: how many bricks the step held; 1: of these, how
+// many had room; 2: the target's id), then one for each brick, in its order:
+//   0-3  as the brick's own header
+//   4-11 a histogram of its cells' temperatures, 16 bits a bin, 16 bins from 0
+//        to glowMaximum: a cell adds 64 in all, to the two bins around it
+//   12   the sum of its smoke over maxSmoke, times 1023
+#define NV_FLOW_BRICK_RECORD_HEADER_WORDS 4
+#define NV_FLOW_BRICK_RECORD_WORDS 16
+#define NV_FLOW_BRICK_RECORD_BINS 16
+
 struct BrickExportCS_GlobalParams
 {
     NvFlowUint blockIdxOffset;
     NvFlowUint maxBricks;
-    NvFlowUint pad1;
+    NvFlowUint targetId;
     NvFlowUint pad2;
     NvFlowSparseLevelParams table;
     NvFlowUint3 subGridDimLessOne;
@@ -48,7 +58,11 @@ struct BrickExportCS_LayerParams
     NvFlowFloat3 toSun;            // unit; zero: no sun
     float fuelDarkening;
     NvFlowFloat3 up;            // unit, to the sky
+    float glowContrast;
+    float glowScale;
+    float glowMaximum;
     float pad0;
+    float pad1;
 };
 
 #endif

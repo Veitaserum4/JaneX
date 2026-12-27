@@ -26,6 +26,21 @@ struct BrickExport
     NvFlowReadbackBuffer readbackBuffer = {};
     NvFlowArray<NvFlowGridRenderDataBrickReadback, 8u> readbacks;
 
+    // the bricks' records, read back when the bricks themselves are not
+    NvFlowReadbackBuffer recordReadback = {};
+    NvFlowArray<NvFlowGridRenderDataBrickReadback, 8u> records;
+
+    // the host's buffers, from their handles (NvFlowBrickExportParams::targetId)
+    struct Target
+    {
+        NvFlowUint64 id;
+        NvFlowUint64 used;
+        NvFlowBuffer* buffer;
+    };
+    static const NvFlowUint maxTargets = 16u;
+    NvFlowArray<Target> targets;
+    NvFlowUint64 steps = 0u;
+
     // the last steps' block counts: more than any readback is late by
     static const NvFlowUint historySize = 8u;
     NvFlowUint history[historySize] = {};
@@ -52,6 +67,7 @@ BrickExport* BrickExport_create(NvFlowContextInterface* contextInterface, NvFlow
     NvFlowUploadBuffer_init(&ptr->contextInterface, context, &ptr->layerBuffer, eNvFlowBufferUsage_structuredBuffer, eNvFlowFormat_unknown, sizeof(BrickExportCS_LayerParams));
 
     NvFlowReadbackBuffer_init(&ptr->contextInterface, context, &ptr->readbackBuffer);
+    NvFlowReadbackBuffer_init(&ptr->contextInterface, context, &ptr->recordReadback);
 
     return ptr;
 }
@@ -59,6 +75,11 @@ BrickExport* BrickExport_create(NvFlowContextInterface* contextInterface, NvFlow
 void BrickExport_destroy(NvFlowContext* context, BrickExport* ptr)
 {
     NvFlowReadbackBuffer_destroy(context, &ptr->readbackBuffer);
+    NvFlowReadbackBuffer_destroy(context, &ptr->recordReadback);
+    for (NvFlowUint i = 0u; i < ptr->targets.size; i++)
+    {
+        ptr->contextInterface.destroyBuffer(context, ptr->targets[i].buffer);
+    }
 
     NvFlowUploadBuffer_destroy(context, &ptr->globalBuffer);
     NvFlowUploadBuffer_destroy(context, &ptr->layerBuffer);
@@ -71,6 +92,54 @@ void BrickExport_destroy(NvFlowContext* context, BrickExport* ptr)
     delete ptr;
 }
 
+// The host's buffer of that id, imported at its first use; null: not to be had.
+NvFlowBuffer* BrickExport_target(NvFlowContext* context, BrickExport* ptr, const NvFlowBrickExportParams* params)
+{
+    for (NvFlowUint i = 0u; i < ptr->targets.size; i++)
+    {
+        if (ptr->targets[i].id == params->targetId)
+        {
+            ptr->targets[i].used = ptr->steps;
+            return ptr->targets[i].buffer;
+        }
+    }
+    if (params->targetHandle == 0u || params->targetBytes < 65536u || !ptr->contextInterface.createBufferFromExternalHandle)
+    {
+        return nullptr;
+    }
+    // the one longest unused makes room (freed once the GPU is done with it)
+    if (ptr->targets.size == BrickExport::maxTargets)
+    {
+        NvFlowUint oldest = 0u;
+        for (NvFlowUint i = 1u; i < ptr->targets.size; i++)
+        {
+            oldest = ptr->targets[i].used < ptr->targets[oldest].used ? i : oldest;
+        }
+        ptr->contextInterface.destroyBuffer(context, ptr->targets[oldest].buffer);
+        ptr->targets[oldest] = ptr->targets[ptr->targets.size - 1u];
+        ptr->targets.size--;
+    }
+    NvFlowBufferDesc bufDesc = {};
+    bufDesc.usageFlags = eNvFlowBufferUsage_rwStructuredBuffer | eNvFlowBufferUsage_structuredBuffer | eNvFlowBufferUsage_bufferCopySrc;
+    bufDesc.format = eNvFlowFormat_unknown;
+    bufDesc.structureStride = sizeof(NvFlowUint);
+    bufDesc.sizeInBytes = params->targetBytes;
+    NvFlowInteropHandle handle = {};
+#if defined(_WIN32)
+    handle.type = eNvFlowInteropHandleType_opaqueWin32;
+#else
+    handle.type = eNvFlowInteropHandleType_opaqueFd;
+#endif
+    handle.value = params->targetHandle;
+    handle.resourceSizeInBytes = params->targetBytes;
+    BrickExport::Target target = { params->targetId, ptr->steps, ptr->contextInterface.createBufferFromExternalHandle(context, &bufDesc, &handle) };
+    if (target.buffer)
+    {
+        ptr->targets.pushBack(target);
+    }
+    return target.buffer;
+}
+
 void BrickExport_execute(
     NvFlowContext* context,
     BrickExport* ptr,
@@ -81,6 +150,8 @@ void BrickExport_execute(
 )
 {
     NvFlowReadbackBuffer_flush(context, &ptr->readbackBuffer);
+    NvFlowReadbackBuffer_flush(context, &ptr->recordReadback);
+    ptr->steps++;
 
     NvFlowBufferTransient* brickTransient = nullptr;
 
@@ -101,17 +172,35 @@ void BrickExport_execute(
         const NvFlowUint bricksPerBlock = levelParams->threadsPerBlock / NV_FLOW_BRICK_CELLS;
         const NvFlowUint worstBricks = levelParams->numLocations * bricksPerBlock;
 
+        // The bricks go to a buffer of the host's, where it gives one.
+        const NvFlowBrickExportParams* target = nullptr;
+        for (NvFlowUint64 layerParamIdx = 0u; layerParamIdx < paramCount && !target; layerParamIdx++)
+        {
+            if (params[layerParamIdx]->brickExport.enabled && params[layerParamIdx]->brickExport.targetId != 0u)
+            {
+                target = &params[layerParamIdx]->brickExport;
+            }
+        }
+        NvFlowBuffer* targetBuffer = target ? BrickExport_target(context, ptr, target) : nullptr;
+        NvFlowUint maxBricks = worstBricks;
+        if (targetBuffer)
+        {
+            const NvFlowUint64 room = (target->targetBytes / sizeof(NvFlowUint) - NV_FLOW_BRICK_HEADER_WORDS) / NV_FLOW_BRICK_STRIDE_WORDS;
+            maxBricks = room < maxBricks ? NvFlowUint(room) : maxBricks;
+        }
+
         // The bricks used are the first ones of the buffer, but only the GPU
         // knows how many: copy back what the newest finished step held and
         // room to grow. A step that held more says so in its header.
         NvFlowUint copyBricks = worstBricks;
-        NvFlowUint activeCount = NvFlowReadbackBuffer_getActiveCount(context, &ptr->readbackBuffer);
+        NvFlowReadbackBuffer* counted = targetBuffer ? &ptr->recordReadback : &ptr->readbackBuffer;
+        NvFlowUint activeCount = NvFlowReadbackBuffer_getActiveCount(context, counted);
         NvFlowUint64 lastCompleted = ptr->contextInterface.getLastGlobalFrameCompleted(context);
         for (NvFlowUint activeIdx = activeCount; activeIdx > 0u; activeIdx--)
         {
-            if (NvFlowReadbackBuffer_getCompletedGlobalFrame(context, &ptr->readbackBuffer, activeIdx - 1u) <= lastCompleted)
+            if (NvFlowReadbackBuffer_getCompletedGlobalFrame(context, counted, activeIdx - 1u) <= lastCompleted)
             {
-                auto mapped = (const NvFlowUint*)NvFlowReadbackBuffer_map(context, &ptr->readbackBuffer, activeIdx - 1u, nullptr, nullptr);
+                auto mapped = (const NvFlowUint*)NvFlowReadbackBuffer_map(context, counted, activeIdx - 1u, nullptr, nullptr);
                 if (mapped)
                 {
                     // what it held, a half more, and all of the blocks added since
@@ -138,17 +227,22 @@ void BrickExport_execute(
         bufDesc.format = eNvFlowFormat_unknown;
         bufDesc.structureStride = sizeof(NvFlowUint);
         // sizes in powers of two, so that the buffer is reused from step to step
-        bufDesc.sizeInBytes = 65536u;
-        const NvFlowUint64 worstBytes = sizeof(NvFlowUint) * (NV_FLOW_BRICK_HEADER_WORDS + NvFlowUint64(worstBricks) * NV_FLOW_BRICK_STRIDE_WORDS);
-        while (bufDesc.sizeInBytes < worstBytes)
-        {
-            bufDesc.sizeInBytes *= 2u;
-        }
-        brickTransient = ptr->contextInterface.getBufferTransient(context, &bufDesc);
+        auto getTransient = [&](NvFlowUint64 bytes) {
+            bufDesc.sizeInBytes = 65536u;
+            while (bufDesc.sizeInBytes < bytes)
+            {
+                bufDesc.sizeInBytes *= 2u;
+            }
+            return ptr->contextInterface.getBufferTransient(context, &bufDesc);
+        };
+        brickTransient = targetBuffer ? ptr->contextInterface.registerBufferAsTransient(context, targetBuffer) :
+            getTransient(sizeof(NvFlowUint) * (NV_FLOW_BRICK_HEADER_WORDS + NvFlowUint64(worstBricks) * NV_FLOW_BRICK_STRIDE_WORDS));
+        NvFlowBufferTransient* recordTransient = getTransient(sizeof(NvFlowUint) * (NV_FLOW_BRICK_HEADER_WORDS + NvFlowUint64(worstBricks) * NV_FLOW_BRICK_RECORD_WORDS));
 
+        for (NvFlowBufferTransient* cleared : { brickTransient, recordTransient })
         {
             BrickExportClearCS_PassParams passParams = {};
-            passParams.bricksOut = brickTransient;
+            passParams.bricksOut = cleared;
             BrickExportClearCS_addPassCompute(context, &ptr->brickExportClearCS, NvFlowUint3{ 1u, 1u, 1u }, &passParams);
         }
 
@@ -167,6 +261,9 @@ void BrickExport_execute(
                 layerParams.extinctionPerCell = src->smokeExtinction * blockSizeWorld.x / float(levelParams->blockDimLessOne.x + 1u);
                 layerParams.toSun = src->toSun;
                 layerParams.up = src->up;
+                layerParams.glowContrast = src->glowContrast;
+                layerParams.glowScale = src->glowScale;
+                layerParams.glowMaximum = src->glowMaximum;
             }
             mappedLayer[layerParamIdx] = layerParams;
         }
@@ -179,7 +276,8 @@ void BrickExport_execute(
             auto mapped = (BrickExportCS_GlobalParams*)NvFlowUploadBuffer_map(context, &ptr->globalBuffer, sizeof(BrickExportCS_GlobalParams));
             BrickExportCS_GlobalParams globalParams = {};
             globalParams.blockIdxOffset = batches[batchIdx].blockIdxOffset;
-            globalParams.maxBricks = worstBricks;
+            globalParams.maxBricks = maxBricks;
+            globalParams.targetId = targetBuffer ? NvFlowUint(target->targetId) : 0u;
             globalParams.table = *levelParams;
             globalParams.subGridDimLessOne.x = ((levelParams->blockDimLessOne.x + 1u) / NV_FLOW_BRICK_DIM) - 1u;
             globalParams.subGridDimLessOne.y = ((levelParams->blockDimLessOne.y + 1u) / NV_FLOW_BRICK_DIM) - 1u;
@@ -197,6 +295,7 @@ void BrickExport_execute(
             passParams.densityIn = density->textureTransient;
             passParams.valueSampler = ptr->samplerLinear;
             passParams.bricksOut = brickTransient;
+            passParams.recordsOut = recordTransient;
 
             NvFlowUint3 gridDim = {};
             gridDim.x = 1u;
@@ -205,23 +304,37 @@ void BrickExport_execute(
             BrickExportCS_addPassCompute(context, &ptr->brickExportCS, gridDim, &passParams);
         }
 
-        const NvFlowUint64 copyBytes = sizeof(NvFlowUint) * (NV_FLOW_BRICK_HEADER_WORDS + NvFlowUint64(copyBricks) * NV_FLOW_BRICK_STRIDE_WORDS);
-        NvFlowReadbackBuffer_copy(context, &ptr->readbackBuffer, copyBytes, brickTransient, nullptr);
+        if (targetBuffer)
+        {
+            const NvFlowUint64 copyBytes = sizeof(NvFlowUint) * (NV_FLOW_BRICK_RECORD_HEADER_WORDS + NvFlowUint64(copyBricks) * NV_FLOW_BRICK_RECORD_WORDS);
+            NvFlowReadbackBuffer_copy(context, &ptr->recordReadback, copyBytes, recordTransient, nullptr);
+        }
+        else
+        {
+            const NvFlowUint64 copyBytes = sizeof(NvFlowUint) * (NV_FLOW_BRICK_HEADER_WORDS + NvFlowUint64(copyBricks) * NV_FLOW_BRICK_STRIDE_WORDS);
+            NvFlowReadbackBuffer_copy(context, &ptr->readbackBuffer, copyBytes, brickTransient, nullptr);
+        }
     }
 
-    ptr->readbacks.size = 0u;
-    NvFlowUint activeCount = NvFlowReadbackBuffer_getActiveCount(context, &ptr->readbackBuffer);
-    for (NvFlowUint activeIdx = 0u; activeIdx < activeCount; activeIdx++)
-    {
-        NvFlowUint64 numBytes = 0u;
-        NvFlowGridRenderDataBrickReadback readback = {};
-        readback.globalFrameCompleted = NvFlowReadbackBuffer_getCompletedGlobalFrame(context, &ptr->readbackBuffer, activeIdx);
-        readback.data = (const NvFlowUint*)NvFlowReadbackBuffer_map(context, &ptr->readbackBuffer, activeIdx, nullptr, &numBytes);
-        readback.count = numBytes / sizeof(NvFlowUint);
-        ptr->readbacks.pushBack(readback);
-    }
+    auto collect = [&](NvFlowReadbackBuffer* buffer, NvFlowArray<NvFlowGridRenderDataBrickReadback, 8u>& readbacks) {
+        readbacks.size = 0u;
+        NvFlowUint activeCount = NvFlowReadbackBuffer_getActiveCount(context, buffer);
+        for (NvFlowUint activeIdx = 0u; activeIdx < activeCount; activeIdx++)
+        {
+            NvFlowUint64 numBytes = 0u;
+            NvFlowGridRenderDataBrickReadback readback = {};
+            readback.globalFrameCompleted = NvFlowReadbackBuffer_getCompletedGlobalFrame(context, buffer, activeIdx);
+            readback.data = (const NvFlowUint*)NvFlowReadbackBuffer_map(context, buffer, activeIdx, nullptr, &numBytes);
+            readback.count = numBytes / sizeof(NvFlowUint);
+            readbacks.pushBack(readback);
+        }
+    };
+    collect(&ptr->readbackBuffer, ptr->readbacks);
+    collect(&ptr->recordReadback, ptr->records);
 
     bricksOut->buffer = brickTransient;
     bricksOut->readbacks = ptr->readbacks.data;
     bricksOut->readbackCount = ptr->readbacks.size;
+    bricksOut->records = ptr->records.data;
+    bricksOut->recordCount = ptr->records.size;
 }

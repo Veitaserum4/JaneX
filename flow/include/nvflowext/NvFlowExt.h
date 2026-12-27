@@ -3062,6 +3062,16 @@ typedef struct NvFlowBrickExportParams
     NvFlowFloat3 toSun;            //!< Unit vector to the sun; zero: no sun
     NvFlowFloat3 up;            //!< Unit vector to the sky
     float fuelDarkening;        //!< Exported temperatures times exp(-this * fuel): above 0, what has yet to burn glows less than the flame around it
+    float glowContrast;            //!< Exported temperatures to this power,
+    float glowScale;            //!< then times this
+    float glowMaximum;            //!< Where the histogram in a brick's record ends (NvFlowBrickRecord)
+    //! A buffer of the host's to write the bricks to, from another device on the
+    //! same GPU: nothing but a record for each brick is read back then. Its
+    //! memory's opaque handle need only be given with an id's first use, and is
+    //! imported before simulate() returns. targetId 0: none.
+    NvFlowUint64 targetId;
+    NvFlowUint64 targetHandle;
+    NvFlowUint64 targetBytes;
 }NvFlowBrickExportParams;
 
 #define NvFlowBrickExportParams_default_init { \
@@ -3071,7 +3081,13 @@ typedef struct NvFlowBrickExportParams
     0.01f,            /*smokeExtinction*/ \
     {0.f, 0.f, 1.f},    /*toSun*/ \
     {0.f, 0.f, 1.f},    /*up*/ \
-    0.f                /*fuelDarkening*/ \
+    0.f,            /*fuelDarkening*/ \
+    1.f,            /*glowContrast*/ \
+    1.f,            /*glowScale*/ \
+    1.f,            /*glowMaximum*/ \
+    0llu,            /*targetId*/ \
+    0llu,            /*targetHandle*/ \
+    0llu            /*targetBytes*/ \
 }
 static const NvFlowBrickExportParams NvFlowBrickExportParams_default = NvFlowBrickExportParams_default_init;
 
@@ -3084,6 +3100,12 @@ NV_FLOW_REFLECT_VALUE(float, smokeExtinction, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowFloat3, toSun, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowFloat3, up, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, fuelDarkening, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, glowContrast, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, glowScale, 0, 0)
+NV_FLOW_REFLECT_VALUE(float, glowMaximum, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowUint64, targetId, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowUint64, targetHandle, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowUint64, targetBytes, 0, 0)
 NV_FLOW_REFLECT_END(&NvFlowBrickExportParams_default)
 #undef NV_FLOW_REFLECT_TYPE
 
@@ -3438,6 +3460,8 @@ typedef struct NvFlowGridRenderDataBricks
     NvFlowBufferTransient* buffer;
     NvFlowGridRenderDataBrickReadback* readbacks;    //!< Oldest first
     NvFlowUint64 readbackCount;
+    NvFlowGridRenderDataBrickReadback* records;        //!< Likewise, the bricks' records (NvFlowBrickRecords_count)
+    NvFlowUint64 recordCount;
 }NvFlowGridRenderDataBricks;
 
 typedef struct NvFlowGridRenderData
