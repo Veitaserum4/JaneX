@@ -30,6 +30,12 @@
 #include "EmitterCommon.h"
 
 #include "shaders/EmitterSimpleCS.hlsl.h"
+#include "shaders/EmitterSpheresCS.hlsl.h"
+
+#include <math.h>
+#include <string.h>
+#include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -44,6 +50,25 @@ namespace
         NvFlowUploadBuffer constantBuffer = {};
 
         NvFlowArray<NvFlowFloat4x4> oldLocalToWorlds;
+
+        // plain balls, applied together (EmitterSpheresCS)
+        struct Batch
+        {
+            NvFlowUint layerParamIdx = ~0u;
+            std::vector<EmitterSpheresCS_Sphere> spheres;
+            struct Block
+            {
+                NvFlowInt4 location;
+                std::vector<NvFlowUint> spheres;
+            };
+            std::vector<Block> blocks;
+            std::unordered_map<NvFlowUint64, NvFlowUint> blockAt;
+        };
+        EmitterSpheresCS_Pipeline emitterSpheresCS = {};
+        NvFlowUploadBuffer sphereBuffer = {};
+        NvFlowUploadBuffer blockBuffer = {};
+        NvFlowUploadBuffer sphereIdxBuffer = {};
+        Batch batch;
     };
 
     NvFlowUint EmitterSphere_clampSubSteps(NvFlowUint numSubSteps)
@@ -158,6 +183,10 @@ namespace
         NvFlowContextInterface_duplicate(&ptr->contextInterface, in->contextInterface);
 
         EmitterSimpleCS_init(&ptr->contextInterface, in->context, &ptr->emitterSimpleCS);
+        EmitterSpheresCS_init(&ptr->contextInterface, in->context, &ptr->emitterSpheresCS);
+        NvFlowUploadBuffer_init(&ptr->contextInterface, in->context, &ptr->sphereBuffer, eNvFlowBufferUsage_structuredBuffer, eNvFlowFormat_unknown, sizeof(EmitterSpheresCS_Sphere));
+        NvFlowUploadBuffer_init(&ptr->contextInterface, in->context, &ptr->blockBuffer, eNvFlowBufferUsage_structuredBuffer, eNvFlowFormat_unknown, sizeof(EmitterSpheresCS_Block));
+        NvFlowUploadBuffer_init(&ptr->contextInterface, in->context, &ptr->sphereIdxBuffer, eNvFlowBufferUsage_structuredBuffer, eNvFlowFormat_unknown, sizeof(NvFlowUint));
 
         NvFlowSamplerDesc samplerDesc = {};
         samplerDesc.filterMode = eNvFlowSamplerFilterMode_linear;
@@ -175,12 +204,173 @@ namespace
     void EmitterSphere_destroy(EmitterSphere* ptr, const NvFlowEmitterSpherePinsIn* in, NvFlowEmitterSpherePinsOut* out)
     {
         NvFlowUploadBuffer_destroy(in->context, &ptr->constantBuffer);
+        NvFlowUploadBuffer_destroy(in->context, &ptr->sphereBuffer);
+        NvFlowUploadBuffer_destroy(in->context, &ptr->blockBuffer);
+        NvFlowUploadBuffer_destroy(in->context, &ptr->sphereIdxBuffer);
 
         ptr->contextInterface.destroySampler(in->context, ptr->samplerLinear);
 
         EmitterSimpleCS_destroy(in->context, &ptr->emitterSimpleCS);
+        EmitterSpheresCS_destroy(in->context, &ptr->emitterSpheresCS);
 
         delete ptr;
+    }
+
+    // Applies the spheres gathered since the last call.
+    void EmitterSphere_flushBatch(
+        EmitterSphere* ptr,
+        const NvFlowEmitterSpherePinsIn* in,
+        NvFlowEmitterSpherePinsOut* out,
+        NvFlowSparseLevelParams* levelParams,
+        NvFlowSparseTexture* valueTemp
+    )
+    {
+        auto& batch = ptr->batch;
+        if (!batch.blocks.empty())
+        {
+            const NvFlowFloat3 blockSizeWorld = in->value.sparseParams.layers[batch.layerParamIdx].blockSizeWorld;
+
+            auto mappedSpheres = (EmitterSpheresCS_Sphere*)NvFlowUploadBuffer_map(in->context, &ptr->sphereBuffer, batch.spheres.size() * sizeof(EmitterSpheresCS_Sphere));
+            memcpy(mappedSpheres, batch.spheres.data(), batch.spheres.size() * sizeof(EmitterSpheresCS_Sphere));
+            NvFlowBufferTransient* sphereTransient = NvFlowUploadBuffer_unmap(in->context, &ptr->sphereBuffer);
+
+            NvFlowUint64 idxCount = 0u;
+            auto mappedBlocks = (EmitterSpheresCS_Block*)NvFlowUploadBuffer_map(in->context, &ptr->blockBuffer, batch.blocks.size() * sizeof(EmitterSpheresCS_Block));
+            for (size_t i = 0u; i < batch.blocks.size(); i++)
+            {
+                EmitterSpheresCS_Block block = {};
+                block.location = batch.blocks[i].location;
+                block.sphereBegin = NvFlowUint(idxCount);
+                block.sphereCount = NvFlowUint(batch.blocks[i].spheres.size());
+                mappedBlocks[i] = block;
+                idxCount += block.sphereCount;
+            }
+            NvFlowBufferTransient* blockTransient = NvFlowUploadBuffer_unmap(in->context, &ptr->blockBuffer);
+
+            auto mappedIdx = (NvFlowUint*)NvFlowUploadBuffer_map(in->context, &ptr->sphereIdxBuffer, idxCount * sizeof(NvFlowUint));
+            for (const auto& block : batch.blocks)
+            {
+                memcpy(mappedIdx, block.spheres.data(), block.spheres.size() * sizeof(NvFlowUint));
+                mappedIdx += block.spheres.size();
+            }
+            NvFlowBufferTransient* idxTransient = NvFlowUploadBuffer_unmap(in->context, &ptr->sphereIdxBuffer);
+
+            for (NvFlowUint copyPass = 0u; copyPass < 2u; copyPass++)
+            {
+                NvFlowDispatchBatches batches;
+                NvFlowDispatchBatches_init(&batches, NvFlowUint(batch.blocks.size()));
+                for (NvFlowUint64 batchIdx = 0u; batchIdx < batches.size; batchIdx++)
+                {
+                    auto mapped = (EmitterSpheresCS_Params*)NvFlowUploadBuffer_map(in->context, &ptr->constantBuffer, sizeof(EmitterSpheresCS_Params));
+                    EmitterSpheresCS_Params params = {};
+                    params.blockIdxOffset = batches[batchIdx].blockIdxOffset;
+                    params.copyPass = copyPass;
+                    params.deltaTime = 0.5f * in->deltaTime;
+                    params.vidxToWorld.x = blockSizeWorld.x / float(levelParams->blockDimLessOne.x + 1u);
+                    params.vidxToWorld.y = blockSizeWorld.y / float(levelParams->blockDimLessOne.y + 1u);
+                    params.vidxToWorld.z = blockSizeWorld.z / float(levelParams->blockDimLessOne.z + 1u);
+                    params.table = *levelParams;
+                    *mapped = params;
+                    NvFlowBufferTransient* constantTransient = NvFlowUploadBuffer_unmap(in->context, &ptr->constantBuffer);
+
+                    EmitterSpheresCS_PassParams passParams = {};
+                    passParams.gParams = constantTransient;
+                    passParams.gSpheres = sphereTransient;
+                    passParams.gBlocks = blockTransient;
+                    passParams.gSphereIdx = idxTransient;
+                    passParams.gTable = in->value.sparseBuffer;
+                    passParams.valueIn = copyPass == 0u ? out->value.textureTransient : valueTemp->textureTransient;
+                    passParams.valueOut = copyPass == 0u ? valueTemp->textureTransient : out->value.textureTransient;
+
+                    NvFlowUint3 gridDim = {};
+                    gridDim.x = (levelParams->threadsPerBlock + 127u) / 128u;
+                    gridDim.y = batches[batchIdx].blockCount;
+                    gridDim.z = 1u;
+                    EmitterSpheresCS_addPassCompute(in->context, &ptr->emitterSpheresCS, gridDim, &passParams);
+                }
+            }
+        }
+        batch.layerParamIdx = ~0u;
+        batch.spheres.clear();
+        batch.blocks.clear();
+        batch.blockAt.clear();
+    }
+
+    // Whether a ball reaches into a block: the corners of the box around it do not.
+    bool EmitterSphere_touches(const NvFlowFloat4x4& localToWorld, float radius, const NvFlowFloat3& size, int i, int j, int k)
+    {
+        auto off = [](float p, float low, float high) { return p < low ? low - p : p > high ? p - high : 0.f; };
+        const float x = off(localToWorld.w.x, float(i) * size.x, float(i + 1) * size.x);
+        const float y = off(localToWorld.w.y, float(j) * size.y, float(j + 1) * size.y);
+        const float z = off(localToWorld.w.z, float(k) * size.z, float(k + 1) * size.z);
+        return x * x + y * y + z * z < radius * radius;
+    }
+
+    // Whether an emitter is a plain ball, which can wait for the others.
+    bool EmitterSphere_isPlain(const NvFlowEmitterSphereParams* params)
+    {
+        return params->radiusIsWorldSpace && params->numTraceSamples == 0u && params->physicsVelocityScale == 0.f && params->numSubSteps <= 1u;
+    }
+
+    void EmitterSphere_gather(
+        EmitterSphere* ptr,
+        const NvFlowEmitterSpherePinsIn* in,
+        NvFlowEmitterSpherePinsOut* out,
+        NvFlowSparseLevelParams* levelParams,
+        NvFlowSparseTexture* valueTemp,
+        const NvFlowEmitterSphereParams* params,
+        NvFlowUint layerParamIdx,
+        const NvFlowFloat4& targetValue,
+        const NvFlowFloat4& coupleRate
+    )
+    {
+        auto& batch = ptr->batch;
+        if (batch.layerParamIdx != layerParamIdx)
+        {
+            EmitterSphere_flushBatch(ptr, in, out, levelParams, valueTemp);
+            batch.layerParamIdx = layerParamIdx;
+        }
+        const NvFlowSparseLayerParams* layerParams = &in->value.sparseParams.layers[layerParamIdx];
+        const NvFlowFloat4x4 localToWorld = EmitterSphere_getLocalToWorld(params);
+
+        EmitterSpheresCS_Sphere sphere = {};
+        sphere.position = NvFlowFloat3{ localToWorld.w.x, localToWorld.w.y, localToWorld.w.z };
+        sphere.radius = params->radius;
+        sphere.targetValue = targetValue;
+        sphere.coupleRate = coupleRate;
+        sphere.multisample = params->multisample;
+        const NvFlowUint sphereIdx = NvFlowUint(batch.spheres.size());
+        batch.spheres.push_back(sphere);
+
+        NvFlowInt4 locationMin = {};
+        NvFlowInt4 locationMax = {};
+        EmitterSphere_computeFootprint(&locationMin, &locationMax, params, layerParams, localToWorld, localToWorld, false);
+        const NvFlowFloat3 size = layerParams->blockSizeWorld;
+        for (int k = locationMin.z; k < locationMax.z; k++)
+        {
+            for (int j = locationMin.y; j < locationMax.y; j++)
+            {
+                for (int i = locationMin.x; i < locationMax.x; i++)
+                {
+                    if (!EmitterSphere_touches(localToWorld, sphere.radius, size, i, j, k))
+                    {
+                        continue;
+                    }
+                    const NvFlowUint64 key = (NvFlowUint64(NvFlowUint(i) & 0x1FFFFFu) << 42u) | (NvFlowUint64(NvFlowUint(j) & 0x1FFFFFu) << 21u) | NvFlowUint64(NvFlowUint(k) & 0x1FFFFFu);
+                    auto found = batch.blockAt.find(key);
+                    if (found == batch.blockAt.end())
+                    {
+                        found = batch.blockAt.emplace(key, NvFlowUint(batch.blocks.size())).first;
+                        batch.blocks.push_back({ NvFlowInt4{ i, j, k, locationMin.w }, {} });
+                    }
+                    auto& spheres = batch.blocks[found->second].spheres;
+                    if (spheres.size() < EMITTER_SPHERES_PER_BLOCK)
+                    {
+                        spheres.push_back(sphereIdx);
+                    }
+                }
+            }
+        }
     }
 
     void EmitterSphere_executeSingleEmitter(
@@ -243,6 +433,21 @@ namespace
         {
             return;
         }
+
+        if (EmitterSphere_isPlain(params))
+        {
+            NvFlowFloat3 velocity = isVelocity ? EmitterSphere_getVelocity(params) : NvFlowFloat3{ 0.f, 0.f, 0.f };
+            NvFlowFloat4 targetValue = isVelocity ?
+                NvFlowFloat4{ velocity.x, velocity.y, velocity.z, params->divergence } :
+                NvFlowFloat4{ params->temperature, params->fuel, params->burn, params->smoke };
+            NvFlowFloat4 coupleRate = isVelocity ?
+                NvFlowFloat4{ params->coupleRateVelocity, params->coupleRateVelocity, params->coupleRateVelocity, params->coupleRateDivergence } :
+                NvFlowFloat4{ params->coupleRateTemperature, params->coupleRateFuel, params->coupleRateBurn, params->coupleRateSmoke };
+            EmitterSphere_gather(ptr, in, out, levelParams, valueTemp, params, layerParamIdx, targetValue, coupleRate);
+            return;
+        }
+        // (the ones before it come first)
+        EmitterSphere_flushBatch(ptr, in, out, levelParams, valueTemp);
 
         using namespace NvFlowMath;
 
@@ -443,6 +648,7 @@ namespace
             const NvFlowEmitterSphereParams* params = in->densityParams[densityIdx];
             EmitterSphere_executeSingleEmitter(ptr, densityIdx, in, out, levelParams, velocityLevelParams, &valueTemp, params, NV_FLOW_FALSE);
         }
+        EmitterSphere_flushBatch(ptr, in, out, levelParams, &valueTemp);
 
         // Capture old positions after post pressure emitter
         if (in->isPostPressure && in->velocityParamCount > 0u)
@@ -533,6 +739,11 @@ namespace
                     {
                         for (int i = locationMin.x; i < locationMax.x; i++)
                         {
+                            if (params->radiusIsWorldSpace && params->numSubSteps <= 1u &&
+                                !EmitterSphere_touches(localToWorld, params->radius * params->allocationScale, blockSizeWorld, i, j, k))
+                            {
+                                continue;
+                            }
                             ptr->locationsTmp.pushBack(NvFlowInt4{ i, j, k, locationMin.w });
                             locationPushCount++;
                             if (locationPushCount >= ptr->cachedMaxLocations)

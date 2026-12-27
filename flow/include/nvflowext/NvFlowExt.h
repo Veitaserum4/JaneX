@@ -3797,6 +3797,9 @@ typedef struct NvFlowDeviceDesc
     NvFlowUint deviceIndex;
     NvFlowBool32 enableExternalUsage;
     NvFlowLogPrint_t logPrint;
+    // Vulkan: a queue that only computes, where there is one: the simulation runs
+    // beside what the graphics queue does. Not for a device that presents.
+    NvFlowBool32 computeQueue;
 }NvFlowDeviceDesc;
 
 struct NvFlowSwapchainDesc;

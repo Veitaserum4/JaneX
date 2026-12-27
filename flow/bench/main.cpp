@@ -4,12 +4,14 @@
 // and looked at without a game.
 //
 //   nvflowbench <scene> [key=value ...]
-//     scene     explosion | fire | plume
+//     scene     explosion | fire | plume | sprites (a game's explosion: many small sources; sprites=N, bursts=N)
+//               | <file>.emitters (what OpenRemix recorded of a game with REMIX_FLOW_PROFILE=1; from=step, floor=cm)
 //   keys (defaults in Options below)
 //     frames, cell (cm), blocks, skip (frames left out of the averages)
 //     shots=30,90   frames rendered to <out>_<frame>.ppm
 //     out, size     the stills' path and width
 //     passes=1      GPU time by pass
+//     dump=30,90    those frames' smoke and temperature to <out>_<frame>.vol (bench/compare.py)
 //   and any solver setting listed in Options::set.
 #include "NvFlowExt.h"
 #include "NvFlowBrickVolume.h"
@@ -47,9 +49,10 @@ namespace
     struct Options
     {
         std::string scene = "fire", out = "flow";
-        std::vector<int> shots;
+        std::vector<int> shots, dumps;
         int frames = 240, skip = 30, size = 640, passes = 0;
         std::map<std::string, float> values;
+        std::vector<std::vector<NvFlowEmitterSphereParams>> replay;
 
         float get(const char* key, float fallback) const
         {
@@ -394,6 +397,54 @@ namespace
             p.coupleRateTemperature = p.coupleRateFuel = 10;
             out.push_back(p);
         }
+        else if (o.scene == "sprites")
+        {
+            // What a game's explosion hands over each frame: its fire and smoke
+            // sprites, each a small source that couples to heat or smoke alone.
+            const int bursts = std::max(1, int(o.get("bursts", 1.f))), count = int(o.get("sprites", 160.f)) / bursts;
+            for (int b = 0; b < bursts; b++)
+            {
+                const float since = time - .25f * b;
+                if (since < 0.f)
+                    continue;
+                for (int i = 0; i < count; i++)
+                {
+                    auto h = [&](int k) {
+                        uint32_t x = uint32_t(i * 7 + k + b * 7919) * 2654435769u;
+                        x ^= x >> 15;
+                        x *= 0x2c1b3c6du;
+                        return float((x ^ (x >> 12)) & 0xffff) / 65536.f;
+                    };
+                    const bool hot = i % 3 == 0;
+                    const float life = hot ? .5f : 2.5f;
+                    if (since > life)
+                        continue;
+                    const float a = 6.2831853f * h(0), up = h(1), out_ = 40.f + 160.f * h(2) * (1.f - expf(-4.f * since));
+                    auto p = sphere(NvFlowUint64(1000 + b * 1000 + i), 150.f * b + cosf(a) * out_ * (1.f - up * .6f), sinf(a) * out_ * (1.f - up * .6f),
+                                    20.f + up * (80.f + 90.f * since), std::max((hot ? 14.f : 20.f) + 25.f * h(3), cell * 1.5f));
+                    const float fade = 1.f - since / life;
+                    if (hot)
+                    {
+                        p.temperature = 4.f * fade;
+                        p.fuel = 2.4f * fade;
+                        p.coupleRateTemperature = p.coupleRateFuel = 8;
+                    }
+                    else
+                    {
+                        p.smoke = 4.f * fade * h(4);
+                        p.coupleRateSmoke = 5;
+                    }
+                    out.push_back(p);
+                }
+            }
+        }
+        else if (!o.replay.empty())
+        {
+            static size_t step = 0;
+            const size_t at = size_t(o.get("from", 0.f)) + step++;
+            if (at < o.replay.size())
+                out = o.replay[at];
+        }
         else
         {
             auto p = sphere(10, 0, 0, 30, 30);
@@ -414,9 +465,26 @@ int main(int argc, char** argv)
     {
         o.scene = argv[1];
     }
-    if (o.scene != "explosion" && o.scene != "fire" && o.scene != "plume")
+    if (o.scene.size() > 9 && o.scene.substr(o.scene.size() - 9) == ".emitters")
     {
-        fprintf(stderr, "usage: nvflowbench explosion|fire|plume [key=value ...]\n");
+        if (FILE* f = fopen(o.scene.c_str(), "rb"))
+        {
+            NvFlowUint head[2];
+            while (fread(head, sizeof(head), 1, f) == 1 && head[0] < 100000u)
+            {
+                std::vector<NvFlowEmitterSphereParams> step(head[0]);
+                if (fread(step.data(), sizeof(step[0]), step.size(), f) != step.size())
+                    break;
+                o.replay.push_back(std::move(step));
+            }
+            fclose(f);
+        }
+        printf("%zu steps recorded\n", o.replay.size());
+        o.scene = "replay";
+    }
+    if (o.scene != "replay" && o.scene != "explosion" && o.scene != "fire" && o.scene != "plume" && o.scene != "sprites")
+    {
+        fprintf(stderr, "usage: nvflowbench explosion|fire|plume|sprites [key=value ...]\n");
         return 1;
     }
     for (int i = 2; i < argc; i++)
@@ -438,10 +506,10 @@ int main(int argc, char** argv)
             o.size = atoi(value.c_str());
         else if (key == "passes")
             o.passes = atoi(value.c_str());
-        else if (key == "shots")
+        else if (key == "shots" || key == "dump")
             for (size_t at = 0; at < value.size();)
             {
-                o.shots.push_back(atoi(value.c_str() + at));
+                (key == "dump" ? o.dumps : o.shots).push_back(atoi(value.c_str() + at));
                 size_t comma = value.find(',', at);
                 at = comma == std::string::npos ? value.size() : comma + 1;
             }
@@ -460,6 +528,7 @@ int main(int argc, char** argv)
     }
     NvFlowDeviceDesc deviceDesc = {};
     deviceDesc.logPrint = logPrint;
+    deviceDesc.computeQueue = o.get("computeQueue", 0.f) != 0.f;
     auto flowDevice = device->createDevice(manager, &deviceDesc);
     if (!flowDevice)
     {
@@ -472,7 +541,7 @@ int main(int argc, char** argv)
     auto context = device->getContext(queue);
     Profile profile;
 
-    const bool fire = o.scene == "fire", explosion = o.scene == "explosion";
+    const bool fire = o.scene == "fire", explosion = o.scene == "explosion" || o.scene == "sprites" || o.scene == "replay";
     const float cell = o.get("cell", fire ? 2.f : 4.5f);
     NvFlowGridDesc gridDesc = NvFlowGridDesc_default;
     gridDesc.maxLocations = NvFlowUint(o.get("blocks", fire ? 1024.f : 1536.f));
@@ -496,6 +565,9 @@ int main(int argc, char** argv)
         a.coolingRate = o.get("coolingRate", fire ? 3.f : explosion ? 20.f : 1.f);
         a.buoyancyPerTemp = o.get("buoyancy", fire ? 13.f : 2.f);
         a.buoyancyPerSmoke = explosion ? -.5f : 0.f;
+        layer.summaryAllocate.neighborReach = o.get("reach", 0.f);
+        layer.summaryAllocate.smokeThreshold = o.get("keepSmoke", .02f);
+        layer.blockMinLifetime = NvFlowUint(o.get("lifetime", 4.f));
         a.buoyancyMaxSmoke = 1.f;
         a.smokePerBurn = o.get("smokePerBurn", fire ? 1.5f : 3.f);
         a.fuelPerBurn = o.get("burnRate", fire ? 1.f : 1.2f);
@@ -535,13 +607,15 @@ int main(int argc, char** argv)
         emitters(o, time, cell, spheres);
         for (auto& e : spheres)
             e.multisample = o.get("multisample", 1.f) != 0.f;
+        for (auto& e : spheres)
+            e.allocationScale *= o.get("allocation", 1.f);
         std::vector<NvFlowUint8*> sphereData;
         for (auto& s : spheres)
             sphereData.push_back((NvFlowUint8*)&s);
         NvFlowEmitterBoxParams ground = NvFlowEmitterBoxParams_default;
         ground.luid = 5;
-        ground.position = {0.f, 0.f, -100.f};
-        ground.halfSize = {2000.f, 2000.f, 100.f};
+        ground.position = {0.f, 0.f, o.get("floor", 0.f) - 100.f};
+        ground.halfSize = {20000.f, 20000.f, 100.f};
         ground.allocationScale = 0.f;
         ground.velocity = {0.f, 0.f, 0.f};
         ground.divergence = 0.f;
@@ -606,6 +680,19 @@ int main(int argc, char** argv)
             readback += double(bytes);
             measured++;
         }
+        if (newestBricks && std::find(o.dumps.begin(), o.dumps.end(), frame) != o.dumps.end())
+        {
+            Volume v = readBricks(*newestBricks, cell);
+            std::string path = o.out + "_" + std::to_string(frame) + ".vol";
+            if (FILE* f = fopen(path.c_str(), "wb"))
+            {
+                fwrite(v.lo, 4, 3, f);
+                fwrite(v.n, 4, 3, f);
+                fwrite(v.smoke.data(), 4, v.smoke.size(), f);
+                fwrite(v.temperature.data(), 4, v.temperature.size(), f);
+                fclose(f);
+            }
+        }
         if ((newest || newestBricks) && std::find(o.shots.begin(), o.shots.end(), frame) != o.shots.end())
         {
             Volume v = newestBricks ? readBricks(*newestBricks, cell) : readVolume(*newest);
@@ -617,6 +704,7 @@ int main(int argc, char** argv)
             for (float t : v.temperature)
                 heat += t;
             double m3 = pow(v.cell * .01, 3);
+            printf("%u blocks, ", active);
             printf("frame %d: %dx%dx%d cells, smoke %.3f heat %.3f, definition smoke %.2f heat %.2f /m, %.0f%% of the box\n", frame, v.n[0],
                    v.n[1], v.n[2], smoke * m3, heat * m3, definition(v, v.smoke), definition(v, v.temperature), v.visible * 100);
         }

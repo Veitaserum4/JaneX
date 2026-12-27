@@ -71,6 +71,46 @@ struct EmitterSphereCS_Params
     float traceDeltaTime;
 };
 
+// EmitterSpheresCS: a multiple of 32 whose words fit the 128 threads of a group
+#define EMITTER_SPHERES_PER_BLOCK 4096u
+
+struct EmitterSpheresCS_Params
+{
+    NvFlowUint blockIdxOffset;
+    NvFlowUint copyPass;
+    float deltaTime;
+    NvFlowUint pad1;
+
+    NvFlowFloat3 vidxToWorld;
+    float pad2;
+
+    NvFlowSparseLevelParams table;
+};
+
+struct EmitterSpheresCS_Sphere
+{
+    NvFlowFloat3 position;
+    float radius;
+
+    NvFlowFloat4 targetValue;
+    NvFlowFloat4 coupleRate;
+
+    NvFlowUint multisample;
+    NvFlowUint pad1;
+    NvFlowUint pad2;
+    NvFlowUint pad3;
+};
+
+struct EmitterSpheresCS_Block
+{
+    NvFlowInt4 location;
+
+    NvFlowUint sphereBegin;
+    NvFlowUint sphereCount;
+    NvFlowUint pad1;
+    NvFlowUint pad2;
+};
+
 struct EmitterBoxCS_Params
 {
     NvFlowUint blockIdxOffset;

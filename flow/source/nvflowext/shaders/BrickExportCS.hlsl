@@ -20,6 +20,7 @@ RWStructuredBuffer<uint> bricksOut;
 
 groupshared uint sMaxSmoke;
 groupshared uint sMaxTemperature;
+groupshared float2 sLight[64];
 groupshared uint sSlot;
 
 float hash(int3 p)
@@ -126,34 +127,59 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
         bricksOut[base + 3u] = asuint(maxTemperature);
     }
 
-    float jitter = hash(vidx);
-    float sun = 1.f;
-    float sky = 1.f;
-    if (smoke > 0.25f * layerParams.smokeThreshold && layerParams.extinctionPerCell > 0.f)
+    // The smoke's own light, at every second cell each way and interpolated
+    // between: it changes little from a cell to the next.
+    int3 local = threadIdx & 7;
+    if (threadIdx1D < 64u) // (whole waves: one thread in eight would keep them all busy)
     {
-        float3 p = float3(vidx) + float3(0.5f, 0.5f, 0.5f);
-        NvFlowGlobalAccessor accessor;
-        NvFlowGlobalAccessorInit(accessor);
-        accessor.location = int4(0x7FFFFFFF, 0, 0, 0);
-
-        if (dot(layerParams.toSun, layerParams.toSun) > 0.f)
+        int3 at = int3(int(threadIdx1D & 3u), int((threadIdx1D >> 2u) & 3u), int(threadIdx1D >> 4u));
+        int3 lit = vidx - local + 2 * at;
+        float jitter = hash(lit);
+        float sun = 1.f;
+        float sky = 1.f;
+        if (maxSmoke > 0.25f * layerParams.smokeThreshold && layerParams.extinctionPerCell > 0.f)
         {
-            sun = exp(-layerParams.extinctionPerCell * opticalDepth(p, layerParams.toSun, jitter, 10u, 1.f, 1.45f, location.w, accessor));
-        }
+            float3 p = float3(lit) + float3(1.f, 1.f, 1.f);
+            NvFlowGlobalAccessor accessor;
+            NvFlowGlobalAccessorInit(accessor);
+            accessor.location = int4(0x7FFFFFFF, 0, 0, 0);
 
-        // the sky: straight up and three directions leaning 60 degrees
-        float3 up = layerParams.up;
-        float3 side = abs(up.x) < 0.5f ? float3(1.f, 0.f, 0.f) : float3(0.f, 1.f, 0.f);
-        float3 u = normalize(cross(up, side));
-        float3 v = cross(up, u);
-        sky = 0.4f * exp(-layerParams.extinctionPerCell * opticalDepth(p, up, jitter, 5u, 2.f, 2.f, location.w, accessor));
-        for (uint i = 0u; i < 3u; i++)
-        {
-            float angle = 6.2831853f * (float(i) + jitter) * (1.f / 3.f);
-            float3 direction = 0.5f * up + 0.8660254f * (cos(angle) * u + sin(angle) * v);
-            sky += 0.2f * exp(-layerParams.extinctionPerCell * opticalDepth(p, direction, jitter, 5u, 2.f, 2.f, location.w, accessor));
+            if (dot(layerParams.toSun, layerParams.toSun) > 0.f)
+            {
+                sun = exp(-layerParams.extinctionPerCell * opticalDepth(p, layerParams.toSun, jitter, 10u, 1.f, 1.45f, location.w, accessor));
+            }
+
+            // the sky: straight up and three directions leaning 60 degrees
+            float3 up = layerParams.up;
+            float3 side = abs(up.x) < 0.5f ? float3(1.f, 0.f, 0.f) : float3(0.f, 1.f, 0.f);
+            float3 u = normalize(cross(up, side));
+            float3 v = cross(up, u);
+            sky = 0.4f * exp(-layerParams.extinctionPerCell * opticalDepth(p, up, jitter, 5u, 2.f, 2.f, location.w, accessor));
+            for (uint i = 0u; i < 3u; i++)
+            {
+                float angle = 6.2831853f * (float(i) + jitter) * (1.f / 3.f);
+                float3 direction = 0.5f * up + 0.8660254f * (cos(angle) * u + sin(angle) * v);
+                sky += 0.2f * exp(-layerParams.extinctionPerCell * opticalDepth(p, direction, jitter, 5u, 2.f, 2.f, location.w, accessor));
+            }
         }
+        sLight[threadIdx1D] = float2(sun, sky);
     }
+    GroupMemoryBarrierWithGroupSync();
+
+    // (Out to the brick's edge along the slope inside it, so that bricks meet.)
+    float3 q = (float3(local) - 0.5f) * 0.5f;
+    int3 first = clamp(int3(floor(q)), 0, 2);
+    float3 w = q - float3(first);
+    float2 light = float2(0.f, 0.f);
+    for (uint corner = 0u; corner < 8u; corner++)
+    {
+        int3 o = int3(int(corner & 1u), int((corner >> 1u) & 1u), int(corner >> 2u));
+        float3 w3 = float3(o.x != 0 ? w.x : 1.f - w.x, o.y != 0 ? w.y : 1.f - w.y, o.z != 0 ? w.z : 1.f - w.z);
+        int3 at = first + o;
+        light += w3.x * w3.y * w3.z * sLight[(at.z << 4) | (at.y << 2) | at.x];
+    }
+    float sun = clamp(light.x, 0.f, 1.f);
+    float sky = clamp(light.y, 0.f, 1.f);
 
     float dither = hash(vidx + int3(17, 59, 83));
     uint word = packUnorm(maxSmoke > 0.f ? sqrt(smoke / maxSmoke) : 0.f, 10u, 0.5f);

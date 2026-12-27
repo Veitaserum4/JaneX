@@ -239,6 +239,14 @@ NvFlowDevice* createDevice(NvFlowDeviceManager* deviceManagerIn, const NvFlowDev
                 break;
             }
         }
+        for (uint32_t i = 0u; desc->computeQueue && i < queueCount; i++)
+        {
+            if ((queueProps[i].queueFlags & (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) == VK_QUEUE_COMPUTE_BIT)
+            {
+                graphicsQueueIdx = i;
+                break;
+            }
+        }
         ptr->graphicsQueueIdx = graphicsQueueIdx;
     }
 

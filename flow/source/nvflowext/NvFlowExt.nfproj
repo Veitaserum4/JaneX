@@ -13,6 +13,7 @@ computeShader("shaders/RayMarchBlockIsosurfaceCS.hlsl");
 computeShader("shaders/RayMarchUpdateColormapCS.hlsl");
 computeShader("shaders/RayMarchCopyTextureCS.hlsl");
 computeShader("shaders/EmitterSimpleCS.hlsl");
+computeShader("shaders/EmitterSpheresCS.hlsl");
 computeShader("shaders/EmitterBoxCS.hlsl");
 computeShader("shaders/EmitterPoint1CS.hlsl");
 computeShader("shaders/EmitterPoint2CS.hlsl");
