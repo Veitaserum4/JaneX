@@ -79,7 +79,8 @@ the smoke. Finding, lighting and packing them is one compute pass.
   needed when `bricks.targetIds` does not list the target; `bricks.targetWritten` says whether
   the step wrote it (one with nothing to show does not).
 * `fuelDarkening` makes gas that has yet to burn glow less, so that a flame is the sheet where
-  fuel burns, not a solid lump.
+  fuel burns, not a solid lump. Negative, for a layer that does not burn (`burnPerTemp` 0): the
+  bricks tell fuel over smoke in place of the temperature, so that smoke can carry a colour.
 
 Turn `nanoVdbExport.enabled` off when using it: moving those grids was most of Flow's GPU time.
 

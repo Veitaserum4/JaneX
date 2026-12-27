@@ -3063,7 +3063,7 @@ typedef struct NvFlowBrickExportParams
     float smokeExtinction;        //!< Per world unit at smoke 1, for the shadowing; 0: unlit
     NvFlowFloat3 toSun;            //!< Unit vector to the sun; zero: no sun
     NvFlowFloat3 up;            //!< Unit vector to the sky
-    float fuelDarkening;        //!< Exported temperatures times exp(-this * fuel): above 0, what has yet to burn glows less than the flame around it
+    float fuelDarkening;        //!< Exported temperatures times exp(-this * fuel): above 0, what has yet to burn glows less than the flame around it. Negative: fuel over smoke (0 to 1) is exported in place of the temperature, a mark the smoke carries (keep it from burning: burnPerTemp 0)
     float glowContrast;            //!< Exported temperatures to this power,
     float glowScale;            //!< then times this
     float glowMaximum;            //!< Where the histogram in a brick's record ends (NvFlowBrickRecord)

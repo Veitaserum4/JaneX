@@ -103,6 +103,11 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     // gas that has yet to burn does not glow: the flame is the sheet around it
     float temperature = max(density.x, 0.f) * exp(-layerParams.fuelDarkening * max(density.y, 0.f));
     float smoke = max(density.w, 0.f);
+    if (layerParams.fuelDarkening < 0.f)
+    {
+        // not a fire: fuel marks the smoke, and its share is told in place of heat
+        temperature = smoke > 0.001f ? clamp(max(density.y, 0.f) / smoke, 0.f, 1.f) : 0.f;
+    }
 
     // positive floats order as their bits
     InterlockedMax(sMaxSmoke, asuint(smoke));
