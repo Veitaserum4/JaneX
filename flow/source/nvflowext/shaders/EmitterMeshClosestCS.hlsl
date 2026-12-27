@@ -43,6 +43,10 @@ StructuredBuffer<uint4> bounds4In;
 
 RWTexture3D<uint> closestOut;
 
+// Where each group's cells were, and of which mesh, when their nearest faces
+// were last looked for: a wall that stands still is met once.
+RWStructuredBuffer<uint4> closestKeys;
+
 bool rayTriangleNearest(float3 o, float3 d, float3 p0, float3 p1, float3 p2, out float3 uvt)
 {
     // ray triangle intersection
@@ -236,6 +240,27 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     if (!NvFlowBlockIdxToLocation(gTable, gParams.table, blockIdx, location))
     {
         return;
+    }
+
+    // By the block's place in the texture, which it keeps for as long as it lives
+    // (its index is another each step).
+    uint3 place = uint3(NvFlowSingleVirtualToReal(gTable, gParams.table, blockIdx, int3(0, 0, 0)).xyz) >> gParams.table.blockDimBits;
+    uint3 places = (gParams.table.dim + gParams.table.blockDimLessOne) >> gParams.table.blockDimBits;
+    uint keyIdx = ((place.z * places.y + place.y) * places.x + place.x) * ((gParams.table.threadsPerBlock + 255u) >> 8u) + groupID.x;
+    uint4 key = uint4(asuint(location.xyz), gParams.closestVersion);
+    if (gParams.closestVersion != 0u)
+    {
+        bool kept = all(closestKeys[keyIdx] == key);
+        // (Every thread has read it before the first one writes it.)
+        GroupMemoryBarrierWithGroupSync();
+        if (kept)
+        {
+            return;
+        }
+        if (sthreadIdx == 0u)
+        {
+            closestKeys[keyIdx] = key;
+        }
     }
 
     float closestDistance = gParams.emptyMin.x;

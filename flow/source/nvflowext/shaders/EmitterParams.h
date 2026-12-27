@@ -382,7 +382,7 @@ struct EmitterMeshCS_Params
     NvFlowUint dispatchBoundsLocations;
     int layerAndLevel;
     NvFlowUint needsSrgbConversion;
-    NvFlowUint pad1;
+    NvFlowUint closestVersion; // of the kept nearest faces (EmitterMeshClosestCS); 0: not kept
 
     NvFlowInt4 locationOffset;
     NvFlowUint4 locationExtent;

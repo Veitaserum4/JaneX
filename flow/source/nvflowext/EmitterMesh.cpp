@@ -97,9 +97,42 @@ namespace
         NvFlowFloat4x4 oldLocalToWorld = {};
     };
 
+    // All that the faces' tree and each cell's nearest face follow from.
+    // Avoid member initialization, it can cause padding to not be initialized
+    struct EmitterMeshClosestKey
+    {
+        NvFlowUint64 luid;
+        NvFlowUint64 meshPositionVersion;
+        NvFlowUint64 meshPositionCount;
+        NvFlowUint64 meshFaceVertexIndexVersion;
+        NvFlowUint64 meshFaceVertexIndexCount;
+        NvFlowUint64 meshFaceVertexCountVersion;
+        NvFlowUint64 meshFaceVertexCountCount;
+        NvFlowFloat4x4 localToWorld;
+        NvFlowFloat3 blockSizeWorld;
+        float minDistance;
+        float maxDistance;
+        NvFlowBool32 orientationLeftHanded;
+        int layerAndLevel;
+        NvFlowUint maxLocations;
+        NvFlowUint3 blockDimLessOne;
+        NvFlowUint threadsPerBlock;
+        NvFlowUint3 dim;
+        NvFlowUint pad;
+    };
+
     struct EmitterMesh
     {
         NvFlowContextInterface contextInterface = {};
+
+        // The last mesh that stood still: its tree is in the buffers below, its
+        // nearest faces in closestTexture, for the blocks closestKeys tells of.
+        EmitterMeshClosestKey closestKey = {};
+        NvFlowUint closestVersion = 0u;
+        NvFlowBool32 closestValid = NV_FLOW_FALSE;
+        NvFlowTexture* closestTexture = nullptr;
+        NvFlowTextureDesc closestTextureDesc = {};
+        NvFlowDynamicBuffer closestKeys = {};
 
         EmitterMeshBounds1CS_Pipeline emitterMeshBounds1CS = {};
         EmitterMeshBounds2CS_Pipeline emitterMeshBounds2CS = {};
@@ -185,6 +218,8 @@ namespace
         NvFlowDynamicBuffer_init(&ptr->contextInterface, in->context, &ptr->bounds3Buffer, eNvFlowBufferUsage_bufferCopySrc | eNvFlowBufferUsage_structuredBuffer | eNvFlowBufferUsage_rwStructuredBuffer, eNvFlowFormat_unknown, sizeof(NvFlowUint4));
         NvFlowDynamicBuffer_init(&ptr->contextInterface, in->context, &ptr->bounds4Buffer, eNvFlowBufferUsage_bufferCopySrc | eNvFlowBufferUsage_structuredBuffer | eNvFlowBufferUsage_rwStructuredBuffer, eNvFlowFormat_unknown, sizeof(NvFlowUint4));
 
+        NvFlowDynamicBuffer_init(&ptr->contextInterface, in->context, &ptr->closestKeys, eNvFlowBufferUsage_structuredBuffer | eNvFlowBufferUsage_rwStructuredBuffer, eNvFlowFormat_unknown, sizeof(NvFlowUint4));
+
         NvFlowRadixSortInterface_duplicate(&ptr->radixSortInterface, NvFlowGetRadixSortInterface());
         ptr->radixSort = ptr->radixSortInterface.create(&ptr->contextInterface, in->context);
 
@@ -205,6 +240,12 @@ namespace
         NvFlowDynamicBuffer_destroy(in->context, &ptr->bounds2Buffer);
         NvFlowDynamicBuffer_destroy(in->context, &ptr->bounds3Buffer);
         NvFlowDynamicBuffer_destroy(in->context, &ptr->bounds4Buffer);
+        NvFlowDynamicBuffer_destroy(in->context, &ptr->closestKeys);
+        if (ptr->closestTexture)
+        {
+            ptr->contextInterface.destroyTexture(in->context, ptr->closestTexture);
+            ptr->closestTexture = nullptr;
+        }
 
         NvFlowReadbackBuffer_destroy(in->context, &ptr->readback1);
         NvFlowReadbackBuffer_destroy(in->context, &ptr->readback2);
@@ -432,6 +473,42 @@ namespace
             }
         }
 
+        // A mesh that stands still keeps its tree, and the cells their nearest face.
+        // Versions of 0 are of arrays that may change unannounced.
+        NvFlowBool32 isStill = numSubSteps == 1u &&
+            params->meshPositionVersion != 0llu && params->meshFaceVertexIndexVersion != 0llu && params->meshFaceVertexCountVersion != 0llu;
+        NvFlowBool32 isKept = NV_FLOW_FALSE;
+        if (isStill)
+        {
+            EmitterMeshClosestKey key;
+            memset(&key, 0, sizeof(key));
+            key.luid = params->luid;
+            key.meshPositionVersion = params->meshPositionVersion;
+            key.meshPositionCount = params->meshPositionCount;
+            key.meshFaceVertexIndexVersion = params->meshFaceVertexIndexVersion;
+            key.meshFaceVertexIndexCount = params->meshFaceVertexIndexCount;
+            key.meshFaceVertexCountVersion = params->meshFaceVertexCountVersion;
+            key.meshFaceVertexCountCount = params->meshFaceVertexCountCount;
+            key.localToWorld = params->localToWorld;
+            key.blockSizeWorld = blockSizeWorld;
+            key.minDistance = params->minDistance;
+            key.maxDistance = params->maxDistance;
+            key.orientationLeftHanded = params->orientationLeftHanded;
+            key.layerAndLevel = NvFlow_packLayerAndLevel(params_layer, params->level);
+            key.maxLocations = levelParams->maxLocations;
+            key.blockDimLessOne = levelParams->blockDimLessOne;
+            key.threadsPerBlock = levelParams->threadsPerBlock;
+            key.dim = levelParams->dim;
+            isKept = ptr->closestValid && memcmp(&key, &ptr->closestKey, sizeof(key)) == 0;
+            if (!isKept)
+            {
+                ptr->closestKey = key;
+                ptr->closestVersion = ptr->closestVersion == ~0u ? 1u : ptr->closestVersion + 1u;
+            }
+        }
+        // (Another mesh's tree takes the place of the one kept.)
+        ptr->closestValid = isStill;
+
         NvFlowDispatchBatches blockBatches;
         NvFlowDispatchBatches_init(&blockBatches, blockCount);
         NvFlowDispatchBatches face1Batches;
@@ -468,7 +545,7 @@ namespace
             mapped->dispatchBoundsLocations = dispatchBoundsLocations;
             mapped->layerAndLevel = NvFlow_packLayerAndLevel(params_layer, params->level);
             mapped->needsSrgbConversion = params->colorIsSrgb && !texIsSrgb;
-            mapped->pad1 = 0u;
+            mapped->closestVersion = isStill ? ptr->closestVersion : 0u;
 
             mapped->locationOffset = locationMin;
             mapped->locationExtent = NvFlowUint4{
@@ -557,6 +634,13 @@ namespace
         NvFlowBufferTransient* bounds3Buffer = NvFlowDynamicBuffer_getTransient(in->context, &ptr->bounds3Buffer);
         NvFlowBufferTransient* bounds4Buffer = NvFlowDynamicBuffer_getTransient(in->context, &ptr->bounds4Buffer);
 
+        // For each place of a block in the texture (EmitterMeshClosestCS)
+        NvFlowUint64 places = 1u;
+        places *= (levelParams->dim.x + levelParams->blockDimLessOne.x) >> levelParams->blockDimBits.x;
+        places *= (levelParams->dim.y + levelParams->blockDimLessOne.y) >> levelParams->blockDimBits.y;
+        places *= (levelParams->dim.z + levelParams->blockDimLessOne.z) >> levelParams->blockDimBits.z;
+        NvFlowDynamicBuffer_resize(in->context, &ptr->closestKeys, places * ((levelParams->threadsPerBlock + 255u) / 256u) * sizeof(NvFlowUint4));
+
         ptr->radixSortInterface.reserve(in->context, ptr->radixSort, face1Count);
 
         for (NvFlowUint subStepIdx = numSubSteps - 1u; subStepIdx < numSubSteps; subStepIdx--)
@@ -576,6 +660,11 @@ namespace
 
             NvFlowBufferTransient* subStepTransient = NvFlowUploadBuffer_unmap(in->context, &ptr->subStepBuffer);
 
+            NvFlowBufferTransient* keyBuffer = nullptr;
+            NvFlowBufferTransient* valBuffer = nullptr;
+
+            if (!isKept)
+            {
             for (NvFlowUint64 face1BatchIdx = 0u; face1BatchIdx < face1Batches.size; face1BatchIdx++)
             {
                 EmitterMeshBounds1CS_PassParams passParams = {};
@@ -622,8 +711,6 @@ namespace
                 EmitterMeshBounds3CS_addPassCompute(in->context, &ptr->emitterMeshBounds3CS, gridDim, &passParams);
             }
 
-            NvFlowBufferTransient* keyBuffer = nullptr;
-            NvFlowBufferTransient* valBuffer = nullptr;
             ptr->radixSortInterface.getInputBuffers(in->context, ptr->radixSort, &keyBuffer, &valBuffer);
 
             for (NvFlowUint64 face1BatchIdx = 0u; face1BatchIdx < face1Batches.size; face1BatchIdx++)
@@ -681,6 +768,9 @@ namespace
                 EmitterMeshBounds2CS_addPassCompute(in->context, &ptr->emitterMeshBounds2CS, gridDim, &passParams);
             }
 
+            } // !isKept
+            ptr->radixSortInterface.getOutputBuffers(in->context, ptr->radixSort, &keyBuffer, &valBuffer);
+
             //NvFlowReadbackBuffer_copy(in->context, &ptr->readback1, 2u * face1Count * sizeof(NvFlowUint4), bounds1Buffer, nullptr);
             //NvFlowFloat4* readbackMapped1 = (NvFlowFloat4*)NvFlowReadbackBuffer_mapLatest(in->context, &ptr->readback1, nullptr, nullptr);
             //NvFlowReadbackBuffer_copy(in->context, &ptr->readback2, 2u * face2Count * sizeof(NvFlowUint4), bounds2Buffer, nullptr);
@@ -691,7 +781,37 @@ namespace
             //NvFlowFloat4* readbackMapped4 = (NvFlowFloat4*)NvFlowReadbackBuffer_mapLatest(in->context, &ptr->readback4, nullptr, nullptr);
 
             NvFlowSparseTexture closestTexture = {};
-            NvFlowSparseTexture_duplicateWithFormat(&ptr->contextInterface, in->context, &closestTexture, &in->value, eNvFlowFormat_r32_uint);
+            if (isStill)
+            {
+                closestTexture = in->value;
+                closestTexture.format = eNvFlowFormat_r32_uint;
+                if (!ptr->closestTexture ||
+                    ptr->closestTextureDesc.width != levelParams->dim.x ||
+                    ptr->closestTextureDesc.height != levelParams->dim.y ||
+                    ptr->closestTextureDesc.depth != levelParams->dim.z)
+                {
+                    if (ptr->closestTexture)
+                    {
+                        ptr->contextInterface.destroyTexture(in->context, ptr->closestTexture);
+                    }
+                    NvFlowTextureDesc texDesc = {};
+                    texDesc.textureType = eNvFlowTextureType_3d;
+                    texDesc.usageFlags = eNvFlowTextureUsage_rwTexture | eNvFlowTextureUsage_texture;
+                    texDesc.format = eNvFlowFormat_r32_uint;
+                    texDesc.width = levelParams->dim.x;
+                    texDesc.height = levelParams->dim.y;
+                    texDesc.depth = levelParams->dim.z;
+                    texDesc.mipLevels = 1u;
+                    ptr->closestTexture = ptr->contextInterface.createTexture(in->context, &texDesc);
+                    ptr->closestTextureDesc = texDesc;
+                }
+                closestTexture.textureTransient = ptr->contextInterface.registerTextureAsTransient(in->context, ptr->closestTexture);
+            }
+            else
+            {
+                NvFlowSparseTexture_duplicateWithFormat(&ptr->contextInterface, in->context, &closestTexture, &in->value, eNvFlowFormat_r32_uint);
+            }
+            NvFlowBufferTransient* closestKeysTransient = NvFlowDynamicBuffer_getTransient(in->context, &ptr->closestKeys);
 
             for (NvFlowUint64 blockBatchIdx = 0u; blockBatchIdx < blockBatches.size; blockBatchIdx++)
             {
@@ -706,6 +826,7 @@ namespace
                 passParams.bounds3In = bounds3Buffer;
                 passParams.bounds4In = bounds4Buffer;
                 passParams.closestOut = closestTexture.textureTransient;
+                passParams.closestKeys = closestKeysTransient;
 
                 NvFlowUint3 gridDim = {};
                 gridDim.x = (levelParams->threadsPerBlock + 255u) / 256u;

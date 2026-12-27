@@ -632,18 +632,58 @@ int main(int argc, char** argv)
         ground.coupleRateTemperature = ground.coupleRateFuel = ground.coupleRateSmoke = 0.f;
         ground.applyPostPressure = NV_FLOW_TRUE;
 
+        // mesh=<triangles>: bumpy ground and pillars of that many, which stand
+        // still; meshStill=0: told as if they might have changed.
+        static std::vector<NvFlowFloat3> meshPositions;
+        static std::vector<int> meshIndices, meshCounts;
+        const int meshSide = int(std::sqrt(o.get("mesh", 0.f) / 2.f));
+        if (meshSide > 0 && meshPositions.empty())
+        {
+            const float extent = o.get("meshExtent", 1600.f);
+            for (int y = 0; y <= meshSide; ++y)
+                for (int x = 0; x <= meshSide; ++x)
+                {
+                    const float px = (float(x) / meshSide - .5f) * extent, py = (float(y) / meshSide - .5f) * extent;
+                    const bool pillar = (x / 6) % 4 == 1 && (y / 6) % 4 == 1;
+                    meshPositions.push_back({px, py, 12.f * std::sin(px * .031f) * std::cos(py * .023f) + (pillar ? 160.f : 0.f)});
+                }
+            for (int y = 0; y < meshSide; ++y)
+                for (int x = 0; x < meshSide; ++x)
+                {
+                    const int a = y * (meshSide + 1) + x, b = a + 1, c = a + meshSide + 1, d = c + 1;
+                    for (int i : {a, b, d, a, d, c})
+                        meshIndices.push_back(i);
+                    meshCounts.push_back(3), meshCounts.push_back(3);
+                }
+        }
+        const NvFlowUint64 meshVersion = o.get("meshStill", 1.f) != 0.f ? 1u : 0u;
+        NvFlowEmitterMeshParams mesh = NvFlowEmitterMeshParams_default;
+        mesh.luid = 6;
+        mesh.allocateMask = NV_FLOW_FALSE;
+        mesh.minDistance = -cell, mesh.maxDistance = cell;
+        mesh.velocity = {0.f, 0.f, 0.f};
+        mesh.temperature = mesh.fuel = mesh.smoke = mesh.divergence = 0.f;
+        mesh.coupleRateVelocity = mesh.coupleRateDivergence = 200.f;
+        mesh.coupleRateTemperature = mesh.coupleRateFuel = mesh.coupleRateSmoke = 0.f;
+        mesh.applyPostPressure = NV_FLOW_TRUE;
+        mesh.meshPositions = meshPositions.data(), mesh.meshPositionCount = meshPositions.size(), mesh.meshPositionVersion = meshVersion;
+        mesh.meshFaceVertexIndices = meshIndices.data(), mesh.meshFaceVertexIndexCount = meshIndices.size(), mesh.meshFaceVertexIndexVersion = meshVersion;
+        mesh.meshFaceVertexCounts = meshCounts.data(), mesh.meshFaceVertexCountCount = meshCounts.size(), mesh.meshFaceVertexCountVersion = meshVersion;
+        NvFlowUint8* meshData[1] = {(NvFlowUint8*)&mesh};
+
         NvFlowUint8* layerData[1] = {(NvFlowUint8*)&layer};
         NvFlowUint8* boxData[1] = {(NvFlowUint8*)&ground};
         NvFlowUint64 version = NvFlowUint64(frame) + 1u;
-        NvFlowDatabaseTypeSnapshot types[3] = {
+        NvFlowDatabaseTypeSnapshot types[4] = {
             {version, &NvFlowGridSimulateLayerParams_NvFlowReflectDataType, layerData, 1u},
             {version, &NvFlowGridEmitterSphereParams_NvFlowReflectDataType, sphereData.data(), sphereData.size()},
             {version, &NvFlowGridEmitterBoxParams_NvFlowReflectDataType, boxData, o.get("ground", 1.f) != 0.f ? 1u : 0u},
+            {version, &NvFlowGridEmitterMeshParams_NvFlowReflectDataType, meshData, meshSide > 0 ? 1u : 0u},
         };
         NvFlowGridParamsDescSnapshot snapshot = {};
         snapshot.snapshot.version = version;
         snapshot.snapshot.typeSnapshots = types;
-        snapshot.snapshot.typeSnapshotCount = 3u;
+        snapshot.snapshot.typeSnapshotCount = 4u;
         snapshot.absoluteSimTime = double(frame + 1) * dt;
         snapshot.deltaTime = dt;
         snapshot.globalForceClear = frame == 0;
