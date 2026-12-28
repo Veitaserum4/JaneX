@@ -1577,7 +1577,8 @@ namespace NvFlowGridSimple
                 if (newLocationCount > maxLocationCount - maxLocationCount / 8u)
                 {
                     const NvFlowUint needed = newLocationCount + newLocationCount / 3u;
-                    const NvFlowUint larger = maxLocationCount + maxLocationCount / 2u;
+                    // (Seldom and by much: each time holds both pools, and stalls.)
+                    const NvFlowUint larger = 3u * maxLocationCount;
                     target = needed > larger ? needed : larger;
                     ptr->roomySteps = 0u;
                 }
@@ -1587,7 +1588,7 @@ namespace NvFlowGridSimple
                     {
                         ptr->roomySteps++;
                     }
-                    if (ptr->roomySteps > 180u)
+                    if (ptr->roomySteps > 600u)
                     {
                         target = 2u * newLocationCount;
                         ptr->roomySteps = 0u;
