@@ -189,7 +189,8 @@ float4 cubicClamped4f(
     float3 threadIdxf
 )
 {
-    int3 c = NvFlowFloor_i(advectVirtualToRealf(globalFetch, table, valueTableParams, blockIdx, threadIdxf) - float3(0.5f, 0.5f, 0.5f));
+    float3 realIdxf = advectVirtualToRealf(globalFetch, table, valueTableParams, blockIdx, threadIdxf);
+    int3 c = NvFlowFloor_i(realIdxf - float3(0.5f, 0.5f, 0.5f));
     float4 minVal = valueIn[c + int3(0, 0, 0)];
     float4 maxVal = minVal;
     minmax4(minVal, maxVal, valueIn[c + int3(1, 0, 0)]);
@@ -224,7 +225,8 @@ float4 cubicClamped4f(
     float3 wn = w0 * a;
     float3 wp = w3 * a;
 
-    float4 sum = wc * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, p12);
+    // (The centre is among the eight cells above, whose place is known.)
+    float4 sum = wc * valueIn.SampleLevel(valueSampler, (realIdxf + (p12 - threadIdxf)) * valueTableParams.dimInv, 0.f);
     sum += wn.x * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p0.x, p12.y, p12.z));
     sum += wp.x * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p3.x, p12.y, p12.z));
     sum += wn.y * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p12.x, p0.y, p12.z));

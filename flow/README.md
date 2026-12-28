@@ -89,7 +89,7 @@ Turn `nanoVdbExport.enabled` off when using it: moving those grids was most of F
 * Plain sphere emitters are applied together, one dispatch for all blocks, in the order they are
   given: hundreds of sprites cost about what a dozen did.
 * `NvFlowGridDesc::maxLocationsGrown`: the grid starts with `maxLocations` blocks, grows up to
-  this many in the step that needs them, before anything is refused, and shrinks after three
+  this many in the step that needs them, before anything is refused, and shrinks after ten
   seconds of little use. Its contents move along. Call `setResourceMinLifetime` on the grid and on
   the device (they pool separately) with a few steps, or the old textures stay for 60.
 * `NvFlowDeviceDesc::computeQueue`: a compute queue, where the device has one.

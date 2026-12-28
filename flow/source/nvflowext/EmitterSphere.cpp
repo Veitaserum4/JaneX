@@ -63,6 +63,7 @@ namespace
             };
             std::vector<Block> blocks;
             std::unordered_map<NvFlowUint64, NvFlowUint> blockAt;
+            bool isFull = false; // a block has all the spheres one visit takes
         };
         EmitterSpheresCS_Pipeline emitterSpheresCS = {};
         NvFlowUploadBuffer sphereBuffer = {};
@@ -294,6 +295,7 @@ namespace
         batch.spheres.clear();
         batch.blocks.clear();
         batch.blockAt.clear();
+        batch.isFull = false;
     }
 
     // Whether a ball reaches into a block: the corners of the box around it do not.
@@ -325,7 +327,7 @@ namespace
     )
     {
         auto& batch = ptr->batch;
-        if (batch.layerParamIdx != layerParamIdx)
+        if (batch.layerParamIdx != layerParamIdx || batch.isFull)
         {
             EmitterSphere_flushBatch(ptr, in, out, levelParams, valueTemp);
             batch.layerParamIdx = layerParamIdx;
@@ -364,10 +366,8 @@ namespace
                         batch.blocks.push_back({ NvFlowInt4{ i, j, k, locationMin.w }, {} });
                     }
                     auto& spheres = batch.blocks[found->second].spheres;
-                    if (spheres.size() < EMITTER_SPHERES_PER_BLOCK)
-                    {
-                        spheres.push_back(sphereIdx);
-                    }
+                    spheres.push_back(sphereIdx);
+                    batch.isFull = batch.isFull || spheres.size() >= EMITTER_SPHERES_PER_BLOCK;
                 }
             }
         }

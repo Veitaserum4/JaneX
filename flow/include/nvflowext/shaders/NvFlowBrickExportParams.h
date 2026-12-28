@@ -36,7 +36,7 @@
 #define NV_FLOW_BRICK_RECORD_WORDS 16
 #define NV_FLOW_BRICK_RECORD_BINS 16
 
-#define NV_FLOW_BRICK_LIGHT_WORDS 41u
+#define NV_FLOW_BRICK_LIGHT_WORDS 42u
 
 struct BrickExportCS_GlobalParams
 {

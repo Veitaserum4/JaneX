@@ -20,7 +20,7 @@ RWStructuredBuffer<uint> bricksOut;
 RWStructuredBuffer<uint> recordsOut;
 
 // Each brick's light as it was last found: which brick's (2 words), its largest
-// smoke then, and the 125 and 27 points, a byte each.
+// smoke then, the light's version, and the 125 and 27 points, a byte each.
 RWStructuredBuffer<uint> lightInOut;
 
 groupshared uint sMaxSmoke;
@@ -168,13 +168,13 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     uint bricksPerBlock = (gParams.subGridDimLessOne.x + 1u) * (gParams.subGridDimLessOne.y + 1u) * (gParams.subGridDimLessOne.z + 1u);
     uint kept = (((place.z * places.y + place.y) * places.x + place.x) * bricksPerBlock + subBlockIdx1D) * NV_FLOW_BRICK_LIGHT_WORDS;
     int3 brickIdx = vidx >> 3;
-    uint2 key = uint2((uint(brickIdx.x) & 0xFFFFu) | (uint(brickIdx.y) << 16u), (uint(brickIdx.z) & 0xFFFFu) | ((gParams.lightVersion * 16u + layerParamIdx) << 16u));
+    uint2 key = uint2((uint(brickIdx.x) & 0xFFFFu) | (uint(brickIdx.y) << 16u), (uint(brickIdx.z) & 0xFFFFu) | (layerParamIdx << 16u));
     bool isKept = false;
     if (gParams.lightSteps > 1u)
     {
         float smokeThen = asfloat(lightInOut[kept + 2u]);
         uint turn = (uint(brickIdx.x) + 3u * uint(brickIdx.y) + 5u * uint(brickIdx.z) + gParams.step) % gParams.lightSteps;
-        isKept = turn != 0u && lightInOut[kept] == key.x && lightInOut[kept + 1u] == key.y &&
+        isKept = turn != 0u && lightInOut[kept] == key.x && lightInOut[kept + 1u] == key.y && lightInOut[kept + 3u] == gParams.lightVersion &&
             abs(maxSmoke - smokeThen) < 0.04f * max(maxSmoke, smokeThen);
         // (Every thread has read it before any writes.)
         GroupMemoryBarrierWithGroupSync();
@@ -183,7 +183,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     {
         if (threadIdx1D < 152u)
         {
-            uint word = lightInOut[kept + 3u + (threadIdx1D >> 2u)];
+            uint word = lightInOut[kept + 4u + (threadIdx1D >> 2u)];
             sLight[threadIdx1D] = float((word >> ((threadIdx1D & 3u) << 3u)) & 255u) * (1.f / 255.f);
         }
         GroupMemoryBarrierWithGroupSync();
@@ -247,13 +247,13 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
         GroupMemoryBarrierWithGroupSync();
         if (gParams.lightSteps > 1u && threadIdx1D < NV_FLOW_BRICK_LIGHT_WORDS)
         {
-            uint value = threadIdx1D == 0u ? key.x : threadIdx1D == 1u ? key.y : asuint(maxSmoke);
-            if (threadIdx1D >= 3u)
+            uint value = threadIdx1D == 0u ? key.x : threadIdx1D == 1u ? key.y : threadIdx1D == 2u ? asuint(maxSmoke) : gParams.lightVersion;
+            if (threadIdx1D >= 4u)
             {
                 value = 0u;
                 for (uint c = 0u; c < 4u; c++)
                 {
-                    value |= uint(clamp(sLight[min(4u * (threadIdx1D - 3u) + c, 151u)], 0.f, 1.f) * 255.f + 0.5f) << (8u * c);
+                    value |= uint(clamp(sLight[min(4u * (threadIdx1D - 4u) + c, 151u)], 0.f, 1.f) * 255.f + 0.5f) << (8u * c);
                 }
             }
             lightInOut[kept + threadIdx1D] = value;

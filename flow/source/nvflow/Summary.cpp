@@ -40,7 +40,7 @@
 #include "shaders/SummaryCS.hlsl.h"
 
 #include <algorithm>
-#include <unordered_set>
+#include <cstring>
 
 namespace
 {
@@ -67,7 +67,8 @@ namespace
 
         // the blocks by what they hold, and those kept (near the limit)
         NvFlowArray<NvFlowUint> order;
-        std::unordered_set<NvFlowUint64> kept;
+        // (a table of a power of two, ~0 where empty: this runs every step while the grid is full)
+        NvFlowArray<NvFlowUint64> kept;
 
         SummaryAllocate* allocate = nullptr;
     };
@@ -525,7 +526,7 @@ namespace
         const NvFlowUint heldLocations = sparseParams->levelCount > 0u ? sparseParams->levels[0u].maxLocations : 0u;
         const NvFlowUint maxLocations = heldLocations > sparseSimParams->maxLocationsGrown ? heldLocations : sparseSimParams->maxLocationsGrown;
         const NvFlowUint limit = maxLocations - maxLocations / 4u;
-        if (!anyRescaleEvent && maxLocations > 0u && mappedNumLocations > limit - limit / 4u)
+        if (!anyRescaleEvent && maxLocations > 0u && mappedNumLocations > limit - limit / 4u && ptr->locations.size > limit)
         {
             ptr->order.size = 0u;
             for (NvFlowUint idx = 0u; idx < mappedNumLocations; idx++)
@@ -541,7 +542,14 @@ namespace
                 return strengthA != strengthB ? strengthA > strengthB : a < b;
             });
             static const int offsets[7u][3u] = { {0, 0, 0}, {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1} };
-            ptr->kept.clear();
+            NvFlowUint64 keptMask = 1023u;
+            while (keptMask + 1u < 2u * NvFlowUint64(limit))
+            {
+                keptMask = 2u * keptMask + 1u;
+            }
+            ptr->kept.reserve(keptMask + 1u);
+            ptr->kept.size = keptMask + 1u;
+            memset(ptr->kept.data, 0xFF, ptr->kept.size * sizeof(NvFlowUint64));
             ptr->locations.size = 0u;
             for (NvFlowUint64 orderIdx = 0u; orderIdx < ptr->order.size && ptr->locations.size < limit; orderIdx++)
             {
@@ -558,8 +566,14 @@ namespace
                     l.z += offsets[n][2u];
                     const NvFlowUint64 key = (NvFlowUint64(NvFlowUint(l.x) & 0xFFFFu)) | (NvFlowUint64(NvFlowUint(l.y) & 0xFFFFu) << 16u) |
                         (NvFlowUint64(NvFlowUint(l.z) & 0xFFFFu) << 32u) | (NvFlowUint64(NvFlowUint(l.w) & 0xFFFFu) << 48u);
-                    if (ptr->kept.insert(key).second)
+                    NvFlowUint64 slot = ((key * 0x9E3779B97F4A7C15llu) >> 32u) & keptMask;
+                    while (ptr->kept[slot] != ~0llu && ptr->kept[slot] != key)
                     {
+                        slot = (slot + 1u) & keptMask;
+                    }
+                    if (ptr->kept[slot] != key)
+                    {
+                        ptr->kept[slot] = key;
                         ptr->locations.pushBack(l);
                     }
                 }
