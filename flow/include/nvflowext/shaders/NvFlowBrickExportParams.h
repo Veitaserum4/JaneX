@@ -18,8 +18,8 @@
 // A cell, from the low bits:
 //   10 bits  sqrt(smoke / largest smoke)
 //    8 bits  temperature / largest temperature
-//    7 bits  the sun's transmittance through the smoke
-//    7 bits  the sky's
+//    7 bits  the sun's transmittance through the smoke, its square root
+//    7 bits  the sky's, likewise
 #define NV_FLOW_BRICK_DIM 8
 #define NV_FLOW_BRICK_CELLS 512
 #define NV_FLOW_BRICK_HEADER_WORDS 16

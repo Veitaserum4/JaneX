@@ -283,8 +283,9 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     float dither = hash(vidx + int3(17, 59, 83));
     uint word = packUnorm(maxSmoke > 0.f ? sqrt(smoke / maxSmoke) : 0.f, 10u, 0.5f);
     word |= packUnorm(maxTemperature > 0.f ? temperature / maxTemperature : 0.f, 8u, 0.5f) << 10u;
-    word |= packUnorm(sun, 7u, dither) << 18u;
-    word |= packUnorm(sky, 7u, dither) << 25u;
+    // (Their roots: most levels to the dark, where a step of one showed.)
+    word |= packUnorm(sqrt(sun), 7u, dither) << 18u;
+    word |= packUnorm(sqrt(sky), 7u, dither) << 25u;
     bricksOut[base + NV_FLOW_BRICK_CELL_OFFSET + threadIdx1D] = word;
 
     // The brick's record.
