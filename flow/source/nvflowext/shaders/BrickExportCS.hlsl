@@ -20,13 +20,13 @@ RWStructuredBuffer<uint> bricksOut;
 RWStructuredBuffer<uint> recordsOut;
 
 // Each brick's light as it was last found: which brick's (2 words), its largest
-// smoke then, and the 64 and 27 points, a byte each.
+// smoke then, and the 125 and 27 points, a byte each.
 RWStructuredBuffer<uint> lightInOut;
 
 groupshared uint sMaxSmoke;
 groupshared uint sMaxTemperature;
-groupshared float sLight[96];
-groupshared float sDepth[236];
+groupshared float sLight[152];
+groupshared float sDepth[358];
 groupshared uint sBins[16];
 groupshared uint sSmoke;
 groupshared uint sSlot;
@@ -157,6 +157,8 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
 
     // The smoke's own light: the sun's at every second cell each way, the sky's
     // (from all around: smoother) at every fourth, and interpolated between.
+    // The outer points are on the brick's faces, where the next brick has the
+    // same ones: no edge shows between them.
     int3 local = threadIdx & 7;
 
     // It is kept from step to step at the brick's place in the texture, and
@@ -173,13 +175,13 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
         float smokeThen = asfloat(lightInOut[kept + 2u]);
         uint turn = (uint(brickIdx.x) + 3u * uint(brickIdx.y) + 5u * uint(brickIdx.z) + gParams.step) % gParams.lightSteps;
         isKept = turn != 0u && lightInOut[kept] == key.x && lightInOut[kept + 1u] == key.y &&
-            abs(maxSmoke - smokeThen) < 0.2f * max(maxSmoke, smokeThen);
+            abs(maxSmoke - smokeThen) < 0.04f * max(maxSmoke, smokeThen);
         // (Every thread has read it before any writes.)
         GroupMemoryBarrierWithGroupSync();
     }
     if (isKept)
     {
-        if (threadIdx1D < 91u)
+        if (threadIdx1D < 152u)
         {
             uint word = lightInOut[kept + 3u + (threadIdx1D >> 2u)];
             sLight[threadIdx1D] = float((word >> ((threadIdx1D & 3u) << 3u)) & 255u) * (1.f / 255.f);
@@ -190,21 +192,20 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     {
         // Each ray is a thread's, and the sun's two: all of them short, and
         // none that the others wait for.
-        const uint sunThreads = 128u, skyThreads = 108u;
+        const uint sunThreads = 250u, skyThreads = 108u;
         if (threadIdx1D < sunThreads + skyThreads)
         {
             const bool isSky = threadIdx1D >= sunThreads;
             uint ray = isSky ? threadIdx1D - sunThreads : threadIdx1D;
             uint i = isSky ? ray >> 2u : ray >> 1u;
             uint part = isSky ? ray & 3u : ray & 1u;
-            // The sky's points are on the brick's faces: the next brick has the same ones.
-            int3 at = isSky ? int3(int(i % 3u), int((i / 3u) % 3u), int(i / 9u)) : int3(int(i & 3u), int((i >> 2u) & 3u), int(i >> 4u));
+            int3 at = isSky ? int3(int(i % 3u), int((i / 3u) % 3u), int(i / 9u)) : int3(int(i % 5u), int((i / 5u) % 5u), int(i / 25u));
             int3 lit = vidx - local + (isSky ? 4 : 2) * at;
             float depth = 0.f;
             if (maxSmoke > 0.25f * layerParams.smokeThreshold && layerParams.extinctionPerCell > 0.f)
             {
                 float jitter = hash(lit);
-                float3 p = float3(lit) + (isSky ? float3(0.f, 0.f, 0.f) : float3(1.f, 1.f, 1.f));
+                float3 p = float3(lit);
                 float most = 5.f / layerParams.extinctionPerCell;
                 NvFlowGlobalAccessor accessor;
                 NvFlowGlobalAccessorInit(accessor);
@@ -234,13 +235,13 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
             sDepth[threadIdx1D] = depth;
         }
         GroupMemoryBarrierWithGroupSync();
-        if (threadIdx1D < 64u)
+        if (threadIdx1D < 125u)
         {
             sLight[threadIdx1D] = exp(-sDepth[2u * threadIdx1D] - sDepth[2u * threadIdx1D + 1u]);
         }
-        else if (threadIdx1D < 91u)
+        else if (threadIdx1D < 152u)
         {
-            uint first = sunThreads + 4u * (threadIdx1D - 64u);
+            uint first = sunThreads + 4u * (threadIdx1D - 125u);
             sLight[threadIdx1D] = 0.4f * exp(-sDepth[first]) + 0.2f * (exp(-sDepth[first + 1u]) + exp(-sDepth[first + 2u]) + exp(-sDepth[first + 3u]));
         }
         GroupMemoryBarrierWithGroupSync();
@@ -252,16 +253,15 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
                 value = 0u;
                 for (uint c = 0u; c < 4u; c++)
                 {
-                    value |= uint(clamp(sLight[min(4u * (threadIdx1D - 3u) + c, 90u)], 0.f, 1.f) * 255.f + 0.5f) << (8u * c);
+                    value |= uint(clamp(sLight[min(4u * (threadIdx1D - 3u) + c, 151u)], 0.f, 1.f) * 255.f + 0.5f) << (8u * c);
                 }
             }
             lightInOut[kept + threadIdx1D] = value;
         }
     }
 
-    // (Out to the brick's edge along the slope inside it, so that bricks meet.)
-    float3 q = (float3(local) - 0.5f) * 0.5f;
-    int3 first = clamp(int3(floor(q)), 0, 2);
+    float3 q = (float3(local) + 0.5f) * 0.5f;
+    int3 first = min(int3(q), 3);
     float3 w = q - float3(first);
     float3 qSky = (float3(local) + 0.5f) * 0.25f;
     int3 firstSky = min(int3(qSky), 1);
@@ -272,10 +272,10 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
         int3 o = int3(int(corner & 1u), int((corner >> 1u) & 1u), int(corner >> 2u));
         float3 w3 = float3(o.x != 0 ? w.x : 1.f - w.x, o.y != 0 ? w.y : 1.f - w.y, o.z != 0 ? w.z : 1.f - w.z);
         int3 at = first + o;
-        light.x += w3.x * w3.y * w3.z * sLight[(at.z << 4) | (at.y << 2) | at.x];
+        light.x += w3.x * w3.y * w3.z * sLight[at.z * 25 + at.y * 5 + at.x];
         w3 = float3(o.x != 0 ? wSky.x : 1.f - wSky.x, o.y != 0 ? wSky.y : 1.f - wSky.y, o.z != 0 ? wSky.z : 1.f - wSky.z);
         at = firstSky + o;
-        light.y += w3.x * w3.y * w3.z * sLight[64 + at.z * 9 + at.y * 3 + at.x];
+        light.y += w3.x * w3.y * w3.z * sLight[125 + at.z * 9 + at.y * 3 + at.x];
     }
     float sun = clamp(light.x, 0.f, 1.f);
     float sky = clamp(light.y, 0.f, 1.f);
