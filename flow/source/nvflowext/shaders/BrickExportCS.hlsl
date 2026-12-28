@@ -19,9 +19,14 @@ SamplerState valueSampler;
 RWStructuredBuffer<uint> bricksOut;
 RWStructuredBuffer<uint> recordsOut;
 
+// Each brick's light as it was last found: which brick's (2 words), its largest
+// smoke then, and the 64 and 27 points, a byte each.
+RWStructuredBuffer<uint> lightInOut;
+
 groupshared uint sMaxSmoke;
 groupshared uint sMaxTemperature;
 groupshared float sLight[96];
+groupshared float sDepth[236];
 groupshared uint sBins[16];
 groupshared uint sSmoke;
 groupshared uint sSlot;
@@ -36,10 +41,10 @@ float hash(int3 p)
 }
 
 // Smoke times cells along a ray from p: steps that lengthen by `growth`.
-float opticalDepth(float3 p, float3 direction, float jitter, uint steps, float first, float growth, float most, int layerAndLevel, inout NvFlowGlobalAccessor accessor)
+float opticalDepth(float3 p, float3 direction, float jitter, uint steps, float begin, float first, float growth, float most, int layerAndLevel, inout NvFlowGlobalAccessor accessor)
 {
     float depth = 0.f;
-    float t = 0.75f;
+    float t = begin;
     float dt = first;
     for (uint i = 0u; i < steps; i++)
     {
@@ -153,48 +158,106 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
     // The smoke's own light: the sun's at every second cell each way, the sky's
     // (from all around: smoother) at every fourth, and interpolated between.
     int3 local = threadIdx & 7;
-    if (threadIdx1D < 96u) // (whole waves: one thread in eight would keep them all busy)
+
+    // It is kept from step to step at the brick's place in the texture, and
+    // found again in its turn, or at once where the smoke is another.
+    uint3 place = uint3(readIdx - local) >> gParams.table.blockDimBits;
+    uint3 places = (gParams.table.dim + gParams.table.blockDimLessOne) >> gParams.table.blockDimBits;
+    uint bricksPerBlock = (gParams.subGridDimLessOne.x + 1u) * (gParams.subGridDimLessOne.y + 1u) * (gParams.subGridDimLessOne.z + 1u);
+    uint kept = (((place.z * places.y + place.y) * places.x + place.x) * bricksPerBlock + subBlockIdx1D) * NV_FLOW_BRICK_LIGHT_WORDS;
+    int3 brickIdx = vidx >> 3;
+    uint2 key = uint2((uint(brickIdx.x) & 0xFFFFu) | (uint(brickIdx.y) << 16u), (uint(brickIdx.z) & 0xFFFFu) | ((gParams.lightVersion * 16u + layerParamIdx) << 16u));
+    bool isKept = false;
+    if (gParams.lightSteps > 1u)
     {
-        const bool isSky = threadIdx1D >= 64u;
-        uint i = isSky ? threadIdx1D - 64u : threadIdx1D;
-        // The sky's points are on the brick's faces: the next brick has the same ones.
-        int3 at = isSky ? int3(int(i % 3u), int((i / 3u) % 3u), int(i / 9u)) : int3(int(i & 3u), int((i >> 2u) & 3u), int(i >> 4u));
-        int3 lit = vidx - local + (isSky ? 4 : 2) * at;
-        float light = 1.f;
-        if ((!isSky || i < 27u) && maxSmoke > 0.25f * layerParams.smokeThreshold && layerParams.extinctionPerCell > 0.f)
-        {
-            float jitter = hash(lit);
-            float3 p = float3(lit) + (isSky ? float3(0.f, 0.f, 0.f) : float3(1.f, 1.f, 1.f));
-            float most = 5.f / layerParams.extinctionPerCell;
-            NvFlowGlobalAccessor accessor;
-            NvFlowGlobalAccessorInit(accessor);
-            accessor.location = int4(0x7FFFFFFF, 0, 0, 0);
-            if (!isSky)
-            {
-                if (dot(layerParams.toSun, layerParams.toSun) > 0.f)
-                {
-                    light = exp(-layerParams.extinctionPerCell * opticalDepth(p, layerParams.toSun, jitter, 10u, 1.f, 1.45f, most, location.w, accessor));
-                }
-            }
-            else
-            {
-                // straight up and three directions leaning 60 degrees
-                float3 up = layerParams.up;
-                float3 side = abs(up.x) < 0.5f ? float3(1.f, 0.f, 0.f) : float3(0.f, 1.f, 0.f);
-                float3 u = normalize(cross(up, side));
-                float3 v = cross(up, u);
-                light = 0.4f * exp(-layerParams.extinctionPerCell * opticalDepth(p, up, jitter, 5u, 2.f, 2.f, most, location.w, accessor));
-                for (uint j = 0u; j < 3u; j++)
-                {
-                    float angle = 6.2831853f * (float(j) + jitter) * (1.f / 3.f);
-                    float3 direction = 0.5f * up + 0.8660254f * (cos(angle) * u + sin(angle) * v);
-                    light += 0.2f * exp(-layerParams.extinctionPerCell * opticalDepth(p, direction, jitter, 5u, 2.f, 2.f, most, location.w, accessor));
-                }
-            }
-        }
-        sLight[threadIdx1D] = light;
+        float smokeThen = asfloat(lightInOut[kept + 2u]);
+        uint turn = (uint(brickIdx.x) + 3u * uint(brickIdx.y) + 5u * uint(brickIdx.z) + gParams.step) % gParams.lightSteps;
+        isKept = turn != 0u && lightInOut[kept] == key.x && lightInOut[kept + 1u] == key.y &&
+            abs(maxSmoke - smokeThen) < 0.2f * max(maxSmoke, smokeThen);
+        // (Every thread has read it before any writes.)
+        GroupMemoryBarrierWithGroupSync();
     }
-    GroupMemoryBarrierWithGroupSync();
+    if (isKept)
+    {
+        if (threadIdx1D < 91u)
+        {
+            uint word = lightInOut[kept + 3u + (threadIdx1D >> 2u)];
+            sLight[threadIdx1D] = float((word >> ((threadIdx1D & 3u) << 3u)) & 255u) * (1.f / 255.f);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    else
+    {
+        // Each ray is a thread's, and the sun's two: all of them short, and
+        // none that the others wait for.
+        const uint sunThreads = 128u, skyThreads = 108u;
+        if (threadIdx1D < sunThreads + skyThreads)
+        {
+            const bool isSky = threadIdx1D >= sunThreads;
+            uint ray = isSky ? threadIdx1D - sunThreads : threadIdx1D;
+            uint i = isSky ? ray >> 2u : ray >> 1u;
+            uint part = isSky ? ray & 3u : ray & 1u;
+            // The sky's points are on the brick's faces: the next brick has the same ones.
+            int3 at = isSky ? int3(int(i % 3u), int((i / 3u) % 3u), int(i / 9u)) : int3(int(i & 3u), int((i >> 2u) & 3u), int(i >> 4u));
+            int3 lit = vidx - local + (isSky ? 4 : 2) * at;
+            float depth = 0.f;
+            if (maxSmoke > 0.25f * layerParams.smokeThreshold && layerParams.extinctionPerCell > 0.f)
+            {
+                float jitter = hash(lit);
+                float3 p = float3(lit) + (isSky ? float3(0.f, 0.f, 0.f) : float3(1.f, 1.f, 1.f));
+                float most = 5.f / layerParams.extinctionPerCell;
+                NvFlowGlobalAccessor accessor;
+                NvFlowGlobalAccessorInit(accessor);
+                accessor.location = int4(0x7FFFFFFF, 0, 0, 0);
+                float3 direction = layerParams.toSun;
+                // the sun's far half: from where the near one's five steps end
+                float begin = part == 0u ? 0.75f : 12.771593f;
+                float step_ = part == 0u ? 1.f : 6.409734f;
+                float growth = 1.45f;
+                if (isSky)
+                {
+                    // straight up and three directions leaning 60 degrees
+                    float3 up = layerParams.up;
+                    float3 side = abs(up.x) < 0.5f ? float3(1.f, 0.f, 0.f) : float3(0.f, 1.f, 0.f);
+                    float3 u = normalize(cross(up, side));
+                    float3 v = cross(up, u);
+                    float angle = 6.2831853f * (float(part) - 1.f + jitter) * (1.f / 3.f);
+                    direction = part == 0u ? up : 0.5f * up + 0.8660254f * (cos(angle) * u + sin(angle) * v);
+                    begin = 0.75f;
+                    step_ = growth = 2.f;
+                }
+                if (dot(direction, direction) > 0.f)
+                {
+                    depth = layerParams.extinctionPerCell * opticalDepth(p, direction, jitter, 5u, begin, step_, growth, most, location.w, accessor);
+                }
+            }
+            sDepth[threadIdx1D] = depth;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (threadIdx1D < 64u)
+        {
+            sLight[threadIdx1D] = exp(-sDepth[2u * threadIdx1D] - sDepth[2u * threadIdx1D + 1u]);
+        }
+        else if (threadIdx1D < 91u)
+        {
+            uint first = sunThreads + 4u * (threadIdx1D - 64u);
+            sLight[threadIdx1D] = 0.4f * exp(-sDepth[first]) + 0.2f * (exp(-sDepth[first + 1u]) + exp(-sDepth[first + 2u]) + exp(-sDepth[first + 3u]));
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (gParams.lightSteps > 1u && threadIdx1D < NV_FLOW_BRICK_LIGHT_WORDS)
+        {
+            uint value = threadIdx1D == 0u ? key.x : threadIdx1D == 1u ? key.y : asuint(maxSmoke);
+            if (threadIdx1D >= 3u)
+            {
+                value = 0u;
+                for (uint c = 0u; c < 4u; c++)
+                {
+                    value |= uint(clamp(sLight[min(4u * (threadIdx1D - 3u) + c, 90u)], 0.f, 1.f) * 255.f + 0.5f) << (8u * c);
+                }
+            }
+            lightInOut[kept + threadIdx1D] = value;
+        }
+    }
 
     // (Out to the brick's edge along the slope inside it, so that bricks meet.)
     float3 q = (float3(local) - 0.5f) * 0.5f;

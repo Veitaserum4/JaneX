@@ -3,6 +3,7 @@
 #include "BrickExport.h"
 
 #include "NvFlowArray.h"
+#include "NvFlowDynamicBuffer.h"
 #include "NvFlowMath.h"
 #include "NvFlowReadbackBuffer.h"
 #include "NvFlowUploadBuffer.h"
@@ -46,6 +47,12 @@ struct BrickExport
     static const NvFlowUint historySize = 8u;
     NvFlowUint history[historySize] = {};
     NvFlowUint historyIdx = 0u;
+
+    // each brick's light as it was last found, and what light that was of
+    NvFlowDynamicBuffer lights = {};
+    NvFlowUint lightVersion = 1u;
+    NvFlowArray<float> lightKey;
+    NvFlowArray<float> lightKeyTmp;
 };
 
 BrickExport* BrickExport_create(NvFlowContextInterface* contextInterface, NvFlowContext* context)
@@ -67,6 +74,8 @@ BrickExport* BrickExport_create(NvFlowContextInterface* contextInterface, NvFlow
     NvFlowUploadBuffer_init(&ptr->contextInterface, context, &ptr->globalBuffer, eNvFlowBufferUsage_constantBuffer, eNvFlowFormat_unknown, 0u);
     NvFlowUploadBuffer_init(&ptr->contextInterface, context, &ptr->layerBuffer, eNvFlowBufferUsage_structuredBuffer, eNvFlowFormat_unknown, sizeof(BrickExportCS_LayerParams));
 
+    NvFlowDynamicBuffer_init(&ptr->contextInterface, context, &ptr->lights, eNvFlowBufferUsage_rwStructuredBuffer | eNvFlowBufferUsage_structuredBuffer, eNvFlowFormat_unknown, sizeof(NvFlowUint));
+
     NvFlowReadbackBuffer_init(&ptr->contextInterface, context, &ptr->readbackBuffer);
     NvFlowReadbackBuffer_init(&ptr->contextInterface, context, &ptr->recordReadback);
 
@@ -81,6 +90,8 @@ void BrickExport_destroy(NvFlowContext* context, BrickExport* ptr)
     {
         ptr->contextInterface.destroyBuffer(context, ptr->targets[i].buffer);
     }
+
+    NvFlowDynamicBuffer_destroy(context, &ptr->lights);
 
     NvFlowUploadBuffer_destroy(context, &ptr->globalBuffer);
     NvFlowUploadBuffer_destroy(context, &ptr->layerBuffer);
@@ -249,6 +260,8 @@ void BrickExport_execute(
             BrickExportClearCS_addPassCompute(context, &ptr->brickExportClearCS, NvFlowUint3{ 1u, 1u, 1u }, &passParams);
         }
 
+        NvFlowUint lightSteps = 1u;
+        ptr->lightKeyTmp.size = 0u;
         auto mappedLayer = (BrickExportCS_LayerParams*)NvFlowUploadBuffer_map(context, &ptr->layerBuffer, numLayers * sizeof(BrickExportCS_LayerParams));
         for (NvFlowUint layerParamIdx = 0u; layerParamIdx < numLayers; layerParamIdx++)
         {
@@ -267,10 +280,42 @@ void BrickExport_execute(
                 layerParams.glowContrast = src->glowContrast;
                 layerParams.glowScale = src->glowScale;
                 layerParams.glowMaximum = src->glowMaximum;
+                lightSteps = src->lightSteps > lightSteps ? src->lightSteps : lightSteps;
+                for (float value : { layerParams.extinctionPerCell, src->toSun.x, src->toSun.y, src->toSun.z, src->up.x, src->up.y, src->up.z })
+                {
+                    ptr->lightKeyTmp.pushBack(value);
+                }
             }
             mappedLayer[layerParamIdx] = layerParams;
         }
         NvFlowBufferTransient* layerTransient = NvFlowUploadBuffer_unmap(context, &ptr->layerBuffer);
+
+        // Bricks are known by their places in the texture: another one, or another
+        // light (a sun that moves is let go a little way), is another version.
+        for (NvFlowUint value : { levelParams->dim.x, levelParams->dim.y, levelParams->dim.z })
+        {
+            ptr->lightKeyTmp.pushBack(float(value));
+        }
+        NvFlowBool32 isSameLight = ptr->lightKey.size == ptr->lightKeyTmp.size;
+        for (NvFlowUint64 i = 0u; isSameLight && i < ptr->lightKey.size; i++)
+        {
+            isSameLight = fabsf(ptr->lightKey[i] - ptr->lightKeyTmp[i]) <= 0.01f * fabsf(ptr->lightKey[i]) + 1e-6f;
+        }
+        if (!isSameLight)
+        {
+            ptr->lightVersion++;
+            ptr->lightKey.size = 0u;
+            for (NvFlowUint64 i = 0u; i < ptr->lightKeyTmp.size; i++)
+            {
+                ptr->lightKey.pushBack(ptr->lightKeyTmp[i]);
+            }
+        }
+        NvFlowUint64 places = 1u;
+        places *= (levelParams->dim.x + levelParams->blockDimLessOne.x) >> levelParams->blockDimBits.x;
+        places *= (levelParams->dim.y + levelParams->blockDimLessOne.y) >> levelParams->blockDimBits.y;
+        places *= (levelParams->dim.z + levelParams->blockDimLessOne.z) >> levelParams->blockDimBits.z;
+        NvFlowDynamicBuffer_resize(context, &ptr->lights, lightSteps > 1u ? places * bricksPerBlock * NV_FLOW_BRICK_LIGHT_WORDS * sizeof(NvFlowUint) : 65536u);
+        NvFlowBufferTransient* lightTransient = NvFlowDynamicBuffer_getTransient(context, &ptr->lights);
 
         NvFlowDispatchBatches batches;
         NvFlowDispatchBatches_init(&batches, levelParams->numLocations);
@@ -281,6 +326,9 @@ void BrickExport_execute(
             globalParams.blockIdxOffset = batches[batchIdx].blockIdxOffset;
             globalParams.maxBricks = maxBricks;
             globalParams.targetId = targetBuffer ? NvFlowUint(target->targetId) : 0u;
+            globalParams.step = NvFlowUint(ptr->steps);
+            globalParams.lightSteps = lightSteps;
+            globalParams.lightVersion = ptr->lightVersion;
             globalParams.table = *levelParams;
             globalParams.subGridDimLessOne.x = ((levelParams->blockDimLessOne.x + 1u) / NV_FLOW_BRICK_DIM) - 1u;
             globalParams.subGridDimLessOne.y = ((levelParams->blockDimLessOne.y + 1u) / NV_FLOW_BRICK_DIM) - 1u;
@@ -299,6 +347,7 @@ void BrickExport_execute(
             passParams.valueSampler = ptr->samplerLinear;
             passParams.bricksOut = brickTransient;
             passParams.recordsOut = recordTransient;
+            passParams.lightInOut = lightTransient;
 
             NvFlowUint3 gridDim = {};
             gridDim.x = 1u;

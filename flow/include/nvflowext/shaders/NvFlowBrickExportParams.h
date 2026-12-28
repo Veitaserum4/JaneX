@@ -36,17 +36,19 @@
 #define NV_FLOW_BRICK_RECORD_WORDS 16
 #define NV_FLOW_BRICK_RECORD_BINS 16
 
+#define NV_FLOW_BRICK_LIGHT_WORDS 26
+
 struct BrickExportCS_GlobalParams
 {
     NvFlowUint blockIdxOffset;
     NvFlowUint maxBricks;
     NvFlowUint targetId;
-    NvFlowUint pad2;
+    NvFlowUint step;
     NvFlowSparseLevelParams table;
     NvFlowUint3 subGridDimLessOne;
-    NvFlowUint pad3;
+    NvFlowUint lightSteps;        // each brick's light is found anew every so many exports; 1: always
     NvFlowUint3 subGridDimBits;
-    NvFlowUint pad4;
+    NvFlowUint lightVersion;    // another when the light itself is
 };
 
 struct BrickExportCS_LayerParams

@@ -189,6 +189,22 @@ float4 cubicClamped4f(
     float3 threadIdxf
 )
 {
+    int3 c = NvFlowFloor_i(advectVirtualToRealf(globalFetch, table, valueTableParams, blockIdx, threadIdxf) - float3(0.5f, 0.5f, 0.5f));
+    float4 minVal = valueIn[c + int3(0, 0, 0)];
+    float4 maxVal = minVal;
+    minmax4(minVal, maxVal, valueIn[c + int3(1, 0, 0)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(0, 1, 0)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(1, 1, 0)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(0, 0, 1)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(1, 0, 1)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(0, 1, 1)]);
+    minmax4(minVal, maxVal, valueIn[c + int3(1, 1, 1)]);
+    // Most of a grid is still air, or as empty as all around: nothing to interpolate.
+    if (all(minVal == maxVal))
+    {
+        return minVal;
+    }
+
     float3 center = floor(threadIdxf - float3(0.5f, 0.5f, 0.5f)) + float3(0.5f, 0.5f, 0.5f);
     float3 f = threadIdxf - center;
     float3 f2 = f * f;
@@ -217,16 +233,6 @@ float4 cubicClamped4f(
     sum += wp.z * advectReadLinear4f(globalFetch, valueIn, valueSampler, table, valueTableParams, blockIdx, float3(p12.x, p12.y, p3.z));
     float4 value = sum / (wc + wn.x + wn.y + wn.z + wp.x + wp.y + wp.z);
 
-    int3 c = NvFlowFloor_i(advectVirtualToRealf(globalFetch, table, valueTableParams, blockIdx, threadIdxf) - float3(0.5f, 0.5f, 0.5f));
-    float4 minVal = valueIn[c + int3(0, 0, 0)];
-    float4 maxVal = minVal;
-    minmax4(minVal, maxVal, valueIn[c + int3(1, 0, 0)]);
-    minmax4(minVal, maxVal, valueIn[c + int3(0, 1, 0)]);
-    minmax4(minVal, maxVal, valueIn[c + int3(1, 1, 0)]);
-    minmax4(minVal, maxVal, valueIn[c + int3(0, 0, 1)]);
-    minmax4(minVal, maxVal, valueIn[c + int3(1, 0, 1)]);
-    minmax4(minVal, maxVal, valueIn[c + int3(0, 1, 1)]);
-    minmax4(minVal, maxVal, valueIn[c + int3(1, 1, 1)]);
     return min(maxVal, max(minVal, value));
 }
 

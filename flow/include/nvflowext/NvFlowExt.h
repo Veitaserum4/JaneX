@@ -3067,6 +3067,7 @@ typedef struct NvFlowBrickExportParams
     float glowContrast;            //!< Exported temperatures to this power,
     float glowScale;            //!< then times this
     float glowMaximum;            //!< Where the histogram in a brick's record ends (NvFlowBrickRecord)
+    NvFlowUint lightSteps;        //!< The smoke's shadowing is found anew every so many exports, a share of the bricks each time, and at once where the smoke changed; 0 or 1: every time
     //! A buffer of the host's to write the bricks to, from another device on the
     //! same GPU: nothing but a record for each brick is read back then. Its
     //! memory's opaque handle need only be given with an id's first use, and is
@@ -3087,6 +3088,7 @@ typedef struct NvFlowBrickExportParams
     1.f,            /*glowContrast*/ \
     1.f,            /*glowScale*/ \
     1.f,            /*glowMaximum*/ \
+    1u,                /*lightSteps*/ \
     0llu,            /*targetId*/ \
     0llu,            /*targetHandle*/ \
     0llu            /*targetBytes*/ \
@@ -3105,6 +3107,7 @@ NV_FLOW_REFLECT_VALUE(float, fuelDarkening, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, glowContrast, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, glowScale, 0, 0)
 NV_FLOW_REFLECT_VALUE(float, glowMaximum, 0, 0)
+NV_FLOW_REFLECT_VALUE(NvFlowUint, lightSteps, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowUint64, targetId, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowUint64, targetHandle, 0, 0)
 NV_FLOW_REFLECT_VALUE(NvFlowUint64, targetBytes, 0, 0)

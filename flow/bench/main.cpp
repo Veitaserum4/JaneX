@@ -604,6 +604,7 @@ int main(int argc, char** argv)
         layer.brickExport.enabled = bricks;
         layer.brickExport.smokeExtinction = o.get("sigma", fire ? .6f : .92f) * .01f;
         layer.brickExport.fuelDarkening = o.get("fuelDarkening", 0.f);
+        layer.brickExport.lightSteps = NvFlowUint(o.get("lightSteps", 1.f));
         layer.brickExport.toSun = {.36f, -.48f, .8f};
         layer.nanoVdbExport.enabled = !bricks;
         layer.nanoVdbExport.readbackEnabled = NV_FLOW_TRUE;
