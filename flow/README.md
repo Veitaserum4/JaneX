@@ -120,6 +120,12 @@ Bricks include the smoke's lighting, which NanoVDB leaves to the renderer.
 Video memory goes by `NvFlowGridDesc::maxLocations`, taken at the start: about 0.36 MB a block.
 An explosion of 2 m at 4 cm fills 100 to 200 blocks.
 
+### Shaders ready to use
+
+`prebuilt/vulkan-shaders.tar.xz` holds the headers that `nvflowshadertool` makes for Vulkan (SPIR-V and binding
+layouts), for builds that cannot run it, such as a cross build. `python3 flow/prebuilt/pack.py --check` tells whether
+they match the shaders.
+
 ### Benchmark
 
 `bench/build.py` builds Flow and a headless benchmark on Linux without packman or premake:
