@@ -288,7 +288,13 @@ NvFlowDevice* createDevice(NvFlowDeviceManager* deviceManagerIn, const NvFlowDev
 
         deviceCreateInfo.pEnabledFeatures = &enabledFeaturesVk;
 
-        instanceLoader->vkCreateDevice(ptr->physicalDevice, &deviceCreateInfo, nullptr, &ptr->vulkanDevice);
+        // (After a hang, or with too many devices, there may be none.)
+        if (instanceLoader->vkCreateDevice(ptr->physicalDevice, &deviceCreateInfo, nullptr, &ptr->vulkanDevice) != VK_SUCCESS)
+        {
+            formatConverter_destroy(ptr->formatConverter);
+            delete ptr;
+            return nullptr;
+        }
 
         NvFlowVulkanLoader_device(&ptr->loader, ptr->vulkanDevice, instanceLoader->vkGetDeviceProcAddr);
     }
